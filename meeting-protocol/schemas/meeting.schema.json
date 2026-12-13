@@ -1,0 +1,435 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://meeting-protocol.invalid/schemas/meeting.schema.json",
+  "title": "Манифест встречи или исправления",
+  "$defs": {
+    "source": {
+      "type": "object",
+      "properties": {
+        "original": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^(?!/|[A-Za-z]:|.*(?:^|/)\\.\\.(?:/|$))[^\\\\:]+$"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^(?!/|[A-Za-z]:|.*(?:^|/)\\.\\.(?:/|$))[^\\\\:]+$"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      },
+      "required": [
+        "original",
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "type": "object",
+  "properties": {
+    "case_id": {
+      "type": "string",
+      "pattern": "^[MC]-[0-9]{6}$"
+    },
+    "meeting_id": {
+      "type": "string",
+      "pattern": "^M-[0-9]{6}$"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "project_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "created_utc": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "meeting_date": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date"
+    },
+    "date_basis": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "order_basis": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "mode": {
+      "enum": [
+        "update",
+        "transcribe",
+        "check"
+      ]
+    },
+    "layout": {
+      "enum": [
+        "single",
+        "parts",
+        "parallel",
+        "check"
+      ]
+    },
+    "kind": {
+      "enum": [
+        "audio",
+        "text"
+      ]
+    },
+    "selection": {
+      "type": "string",
+      "minLength": 1
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/source"
+      },
+      "minItems": 1
+    },
+    "parallel": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/source"
+      }
+    },
+    "references": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/source"
+      }
+    },
+    "materials": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/source"
+      }
+    },
+    "set_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "source_sha256": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "workbook": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?!/|[A-Za-z]:|.*(?:^|/)\\.\\.(?:/|$))[^\\\\:]+$"
+    },
+    "workbook_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "workbook_copy": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?!/|[A-Za-z]:|.*(?:^|/)\\.\\.(?:/|$))[^\\\\:]+$"
+    },
+    "workbook_reason": {
+      "type": "string",
+      "minLength": 1
+    },
+    "expected_current_sha256": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "previous_output_sha256": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "external_basis": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "previous_output_sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "previous_output_sha256",
+            "reason"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "parent_case": {
+      "type": "string",
+      "pattern": "^[MC]-[0-9]{6}$"
+    },
+    "recording_case": {
+      "type": "string",
+      "pattern": "^[MC]-[0-9]{6}$"
+    },
+    "previous_source_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "previous_meeting_date": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date"
+    },
+    "corrects_run": {
+      "type": "string",
+      "pattern": "^run-[0-9a-f]{20}$"
+    },
+    "correction_reason": {
+      "type": "string",
+      "minLength": 1
+    },
+    "duration_ms": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "chunk_count": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "audio_manifest_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "audio_metadata_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "paragraphs": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "map_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "speakers_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "quality_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "transcript_revision": {
+      "type": "object",
+      "properties": {
+        "number": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      },
+      "required": [
+        "number",
+        "sha256"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "case_id",
+    "meeting_id",
+    "version",
+    "project_id",
+    "created_utc",
+    "meeting_date",
+    "date_basis",
+    "mode",
+    "layout",
+    "kind",
+    "selection",
+    "sources",
+    "parallel",
+    "references",
+    "materials",
+    "set_sha256",
+    "source_sha256"
+  ],
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "meeting_date": {
+            "type": "string"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "date_basis": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "layout": {
+            "const": "parallel"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "parallel": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/source"
+            },
+            "minItems": 1
+          },
+          "sources": {
+            "maxItems": 1
+          },
+          "kind": {
+            "const": "audio"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "layout": {
+            "const": "parts"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "sources": {
+            "minItems": 2
+          },
+          "kind": {
+            "const": "audio"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "layout": {
+            "const": "check"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "references": {
+            "minItems": 1,
+            "maxItems": 1
+          },
+          "kind": {
+            "const": "audio"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "source_sha256": {
+            "type": "string"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "paragraphs",
+          "map_sha256",
+          "speakers_sha256"
+        ]
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "workbook_sha256"
+        ]
+      },
+      "then": {
+        "required": [
+          "workbook",
+          "workbook_copy",
+          "expected_current_sha256",
+          "previous_output_sha256"
+        ]
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "corrects_run"
+        ]
+      },
+      "then": {
+        "required": [
+          "correction_reason",
+          "previous_source_sha256",
+          "previous_meeting_date"
+        ],
+        "properties": {
+          "case_id": {
+            "pattern": "^C-"
+          }
+        }
+      }
+    }
+  ]
+}

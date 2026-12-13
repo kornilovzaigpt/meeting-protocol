@@ -1,0 +1,170 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://meeting-protocol.invalid/schemas/audio-manifest.schema.json",
+  "title": "Исходные части, фрагменты, техническое покрытие и отдельный WAV",
+  "description": "Каждый файл описывает одну шкалу. В audio-manifest нет chunks. В chunks-manifest массив допускает промежуточную точку. Длины сверяются с отсчётами. Для WAV используется шкала оригинала.",
+  "oneOf": [{"$ref":"#/$defs/timeline"},{"$ref":"#/$defs/coverage"},{"$ref":"#/$defs/wav"}],
+  "$defs": {
+    "timeline": {
+      "type": "object",
+      "properties": {
+        "version": {"const":1},
+        "ffmpeg": {"type":"string","pattern":"\\S"},
+        "output": {
+          "type": "object",
+          "properties": {
+            "codec": {"const":"libmp3lame"},
+            "sample_rate": {"const":16000},
+            "channels": {"const":1},
+            "bitrate": {"const":"32k"}
+          },
+          "required": ["codec","sample_rate","channels","bitrate"],
+          "additionalProperties": false
+        },
+        "sources": {"type":"array","items":{"$ref":"#/$defs/part"},"minItems":1,"uniqueItems":true},
+        "ordered_sha256": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+        "duration_ms": {"type":"integer","minimum":1},
+        "chunk_ms": {"type":"integer","minimum":1},
+        "overlap_ms": {"type":"integer","minimum":0},
+        "chunks": {"type":"array","items":{"$ref":"#/$defs/chunk"}}
+      },
+      "required": ["version","ffmpeg","output","sources","ordered_sha256","duration_ms","chunk_ms","overlap_ms"],
+      "additionalProperties": false
+    },
+    "part": {
+      "type": "object",
+      "properties": {
+        "path": {"type":"string","pattern":"^(?![/\\\\])(?!(?:.*[/\\\\])?\\.\\.(?:[/\\\\]|$))[^:\\r\\n]+$"},
+        "sha256": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+        "duration_ms": {"type":"integer","minimum":1},
+        "container_ms": {"anyOf":[{"type":"integer","minimum":0},{"type":"null"}]},
+        "warnings": {"type":"array","items":{"type":"string","pattern":"\\S"}},
+        "channels": {"type":"integer","minimum":1},
+        "sample_rate": {"type":"integer","minimum":1},
+        "codec": {"type":"string","pattern":"\\S"},
+        "metadata": {"type":"object","additionalProperties":{"type":"string"}},
+        "pcm_samples": {"type":"integer","minimum":1},
+        "pcm_sha256": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+        "start_ms": {"type":"integer","minimum":0},
+        "end_ms": {"type":"integer","minimum":1}
+      },
+      "required": [
+        "path",
+        "sha256",
+        "duration_ms",
+        "container_ms",
+        "warnings",
+        "channels",
+        "sample_rate",
+        "codec",
+        "metadata",
+        "pcm_samples",
+        "pcm_sha256",
+        "start_ms",
+        "end_ms"
+      ],
+      "additionalProperties": false
+    },
+    "chunk": {
+      "type": "object",
+      "properties": {
+        "id": {"type":"string","pattern":"^chunk-[0-9]{3,}$"},
+        "path": {"type":"string","pattern":"^(?![/\\\\])(?!(?:.*[/\\\\])?\\.\\.(?:[/\\\\]|$))[^:\\r\\n]+$"},
+        "source_sha256": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+        "start_ms": {"type":"integer","minimum":0},
+        "end_ms": {"type":"integer","minimum":1},
+        "local_start_ms": {"type":"integer","minimum":0},
+        "local_end_ms": {"type":"integer","minimum":1},
+        "samples": {"type":"integer","minimum":1},
+        "sha256": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+        "size_bytes": {"type":"integer","minimum":1},
+        "decoded_ms": {"type":"integer","minimum":1},
+        "decoded_samples": {"type":"integer","minimum":1}
+      },
+      "required": [
+        "id",
+        "path",
+        "source_sha256",
+        "start_ms",
+        "end_ms",
+        "local_start_ms",
+        "local_end_ms",
+        "samples",
+        "sha256",
+        "size_bytes",
+        "decoded_ms",
+        "decoded_samples"
+      ],
+      "additionalProperties": false
+    },
+    "coverage": {
+      "type": "object",
+      "properties": {
+        "duration_ms": {"type":"integer","minimum":1},
+        "covered_ms": {"type":"integer","minimum":1},
+        "warnings": {"type":"array","items":{"type":"string","pattern":"\\S"}},
+        "chunk_count": {"type":"integer","minimum":1},
+        "gaps": {"const":[]},
+        "parts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "source_sha256": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+              "chunk_count": {"type":"integer","minimum":1},
+              "duration_ms": {"type":"integer","minimum":1},
+              "covered_ms": {"type":"integer","minimum":1},
+              "last_chunk": {"type":"string","pattern":"^chunk-[0-9]{3,}$"},
+              "gaps": {"const":[]}
+            },
+            "required": ["source_sha256","chunk_count","duration_ms","covered_ms","last_chunk","gaps"],
+            "additionalProperties": false
+          },
+          "minItems": 1
+        },
+        "manifest_sha256": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+        "scope": {"const":"technical_intervals_only"}
+      },
+      "required": ["duration_ms","covered_ms","warnings","chunk_count","gaps","parts","manifest_sha256","scope"],
+      "additionalProperties": false
+    },
+    "wav": {
+      "type": "object",
+      "properties": {
+        "source_sha256": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+        "path": {"type":"string","pattern":"^(?![/\\\\])(?!(?:.*[/\\\\])?\\.\\.(?:[/\\\\]|$))[^:\\r\\n]+$"},
+        "start_ms": {"type":"integer","minimum":0},
+        "end_ms": {"type":"integer","minimum":1},
+        "local_start_ms": {"type":"integer","minimum":0},
+        "local_end_ms": {"type":"integer","minimum":1},
+        "variant": {
+          "type": "string",
+          "pattern": "^(?:original|normalized|gain|denoised|slow|left|right|channel-[1-9][0-9]*)$"
+        },
+        "speed": {"enum":[1,0.8]},
+        "sha256": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+        "size_bytes": {"type":"integer","minimum":1},
+        "playback_ms": {"type":"integer","minimum":1},
+        "channels": {"type":"integer","minimum":1}
+      },
+      "required": [
+        "source_sha256",
+        "path",
+        "start_ms",
+        "end_ms",
+        "local_start_ms",
+        "local_end_ms",
+        "variant",
+        "speed",
+        "sha256",
+        "size_bytes",
+        "playback_ms",
+        "channels"
+      ],
+      "additionalProperties": false,
+      "if": {"properties":{"variant":{"const":"slow"}}},
+      "then": {"properties":{"speed":{"const":0.8}}},
+      "else": {"properties":{"speed":{"const":1}}}
+    }
+  }
+}

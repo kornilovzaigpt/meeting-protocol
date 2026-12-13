@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://meeting-protocol.invalid/schemas/speaker.schema.json",
+  "title": "Связь абзаца и говорящего",
+  "description": "Содержимое speakers.json. reported означает метку переданного текста, не доказывающую личность. Номер абзаца начинается с единицы.",
+  "type": "array",
+  "items": {"$ref":"#/$defs/speaker"},
+  "$defs": {
+    "speaker": {
+      "type": "object",
+      "properties": {
+        "paragraph": {"type":"integer","minimum":1},
+        "speaker": {"anyOf":[{"type":"string","pattern":"^(?=[^\\r\\n]*\\S)[^\\r\\n\\u0000]+$"},{"type":"null"}]},
+        "status": {"enum":["unknown","tentative","confirmed","reported"]},
+        "basis": {"anyOf":[{"type":"string","pattern":"\\S"},{"type":"null"}]}
+      },
+      "required": ["paragraph","speaker","status","basis"],
+      "additionalProperties": false,
+      "if": {"properties":{"status":{"const":"unknown"}}},
+      "then": {"properties":{"speaker":{"type":"null"}}},
+      "else": {
+        "properties": {
+          "speaker": {"type":"string","pattern":"^(?=[^\\r\\n]*\\S)[^\\r\\n\\u0000]+$"},
+          "basis": {"type":"string","pattern":"\\S"}
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://meeting-protocol.invalid/schemas/settings.schema.json",
+  "title": "Параметры технической подготовки",
+  "description": "Значения в миллисекундах. Перекрытие строго меньше длины, что дополнительно проверяет координатор.",
+  "type": "object",
+  "properties": {
+    "chunk_ms": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "overlap_ms": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "language": {
+      "type": "string",
+      "minLength": 2,
+      "default": "ru"
+    }
+  },
+  "required": [
+    "chunk_ms",
+    "overlap_ms"
+  ],
+  "additionalProperties": false
+}

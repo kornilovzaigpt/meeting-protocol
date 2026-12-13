@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://meeting-protocol.invalid/schemas/listening-pass.schema.json",
+  "title": "Отчёт основного или независимого слушателя",
+  "description": "heard равен границам соответствующего MP3 на общей шкале. Отчёт без реплик или находок объясняет их отсутствие. Ключ notes сохраняет исходные заметки только для команды notes.",
+  "oneOf": [{"$ref":"#/$defs/primary"},{"$ref":"#/$defs/independent"}],
+  "$defs": {
+    "primary": {
+      "type": "object",
+      "properties": {
+        "chunk": {"type":"string","pattern":"^chunk-[0-9]{3,}$"},
+        "audio_sha256": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+        "agent": {"type":"string","pattern":"\\S"},
+        "heard": {
+          "type": "array",
+          "prefixItems": [{"type":"integer","minimum":0},{"type":"integer","minimum":1}],
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "begin": {"type":"string","pattern":"\\S"},
+        "end": {"type":"string","pattern":"\\S"},
+        "segments": {"type":"array","items":{"$ref":"#/$defs/segment"}},
+        "notes": {"type":"string","pattern":"\\S"},
+        "no_speech": {"type":"string","pattern":"\\S"}
+      },
+      "required": ["chunk","audio_sha256","agent","heard","begin","end","segments"],
+      "additionalProperties": true,
+      "if": {"properties":{"segments":{"maxItems":0}}},
+      "then": {"required":["no_speech"]},
+      "else": {"not":{"required":["no_speech"]}}
+    },
+    "independent": {
+      "type": "object",
+      "properties": {
+        "chunk": {"type":"string","pattern":"^chunk-[0-9]{3,}$"},
+        "audio_sha256": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+        "agent": {"type":"string","pattern":"\\S"},
+        "heard": {
+          "type": "array",
+          "prefixItems": [{"type":"integer","minimum":0},{"type":"integer","minimum":1}],
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "begin": {"type":"string","pattern":"\\S"},
+        "end": {"type":"string","pattern":"\\S"},
+        "blind": {"const":true},
+        "findings": {"type":"array","items":{"$ref":"#/$defs/finding"}},
+        "no_findings": {"type":"string","pattern":"\\S"}
+      },
+      "required": ["chunk","audio_sha256","agent","heard","begin","end","blind","findings"],
+      "additionalProperties": true,
+      "if": {"properties":{"findings":{"maxItems":0}}},
+      "then": {"required":["no_findings"]},
+      "else": {"not":{"required":["no_findings"]}}
+    },
+    "segment": {
+      "type": "object",
+      "properties": {
+        "start_ms": {"type":"integer","minimum":0},
+        "end_ms": {"type":"integer","minimum":1},
+        "text": {"type":"string","pattern":"^(?=[^\\r\\n]*\\S)[^\\r\\n\\u0000]+$"},
+        "flags": {
+          "type": "array",
+          "items": {"enum":["unclear","overlap","quiet","cut","intonation","correction","negation"]},
+          "uniqueItems": true
+        },
+        "topic": {"anyOf":[{"type":"string","pattern":"^(?=[^\\r\\n]*\\S)[^\\r\\n\\u0000]+$"},{"type":"null"}]},
+        "speaker": {"anyOf":[{"type":"string","pattern":"^(?=[^\\r\\n]*\\S)[^\\r\\n\\u0000]+$"},{"type":"null"}]},
+        "speaker_status": {"enum":["unknown","tentative","confirmed"]},
+        "speaker_basis": {"anyOf":[{"type":"string","pattern":"\\S"},{"type":"null"}]}
+      },
+      "required": ["start_ms","end_ms","text"],
+      "additionalProperties": true,
+      "if": {"required":["speaker_status"],"properties":{"speaker_status":{"enum":["confirmed","tentative"]}}},
+      "then": {
+        "required": ["speaker","speaker_basis"],
+        "properties": {
+          "speaker": {"type":"string","pattern":"^(?=[^\\r\\n]*\\S)[^\\r\\n\\u0000]+$"},
+          "speaker_basis": {"type":"string","pattern":"\\S"}
+        }
+      },
+      "else": {"properties":{"speaker":{"type":"null"}}}
+    },
+    "finding": {
+      "type": "object",
+      "properties": {
+        "start_ms": {"type":"integer","minimum":0},
+        "end_ms": {"type":"integer","minimum":1},
+        "kind": {"type":"string","pattern":"\\S"},
+        "finding": {"type":"string","pattern":"\\S"},
+        "disputed": {"type":"boolean"},
+        "exact_quote": {"type":"string","pattern":"\\S"}
+      },
+      "required": ["start_ms","end_ms","kind","finding"],
+      "additionalProperties": true
+    }
+  }
+}

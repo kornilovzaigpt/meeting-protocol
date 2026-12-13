@@ -1,0 +1,119 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://meeting-protocol.invalid/schemas/decisions.schema.json",
+  "title": "План записи контрактной версии 1 из 06-decisions/decisions.json",
+  "description": "Итог координатора после decide. Предварительный план review-input.json описан в $defs/plan. Архивы прежних версий остаются в исходном формате.",
+  "$ref": "#/$defs/plan",
+  "required": ["verification"],
+  "$defs": {
+    "text": {"$ref": "evidence.schema.json#/$defs/text"},
+    "id": {"$ref": "evidence.schema.json#/$defs/id"},
+    "sha": {"$ref": "evidence.schema.json#/$defs/sha"},
+    "expanded": {"$ref": "evidence.schema.json#/$defs/expandedList"},
+    "date": {"type": ["string", "null"], "format": "date", "pattern": "^\\d{4}-\\d{2}-\\d{2}$"},
+    "item": {
+      "$ref": "review.schema.json#/$defs/item",
+      "properties": {"evidence": {"$ref": "#/$defs/expanded"}}
+    },
+    "constraint": {
+      "$ref": "review.schema.json#/$defs/constraint",
+      "properties": {"evidence": {"$ref": "#/$defs/expanded"}}
+    },
+    "context": {
+      "$ref": "review.schema.json#/$defs/context",
+      "required": ["title", "evidence"],
+      "properties": {
+        "title": {"$ref": "#/$defs/text"},
+        "evidence": {"$ref": "#/$defs/expanded"}
+      }
+    },
+    "exception": {
+      "allOf": [{"$ref": "#/$defs/context"}, {"$ref": "review.schema.json#/$defs/exception"}]
+    },
+    "operation": {
+      "$ref": "review.schema.json#/$defs/operationRules",
+      "required": ["task_id", "constraints", "field_evidence", "evidence"],
+      "properties": {
+        "constraints": {"$ref": "review.schema.json#/$defs/ids"},
+        "field_evidence": {"$ref": "evidence.schema.json#/$defs/fieldOutput"},
+        "evidence": {"$ref": "#/$defs/expanded"}
+      },
+      "if": {"properties": {"op": {"const": "DELETE"}}},
+      "then": {"properties": {"field_evidence": {"required": ["DELETE"], "maxProperties": 1}}},
+      "else": {
+        "properties": {
+          "values": {"required": ["K"]},
+          "field_evidence": {"not": {"required": ["DELETE"]}}
+        }
+      },
+      "unevaluatedProperties": false
+    },
+    "disposition": {
+      "type": "object", "required": ["item", "result"], "additionalProperties": false,
+      "properties": {
+        "item": {"$ref": "#/$defs/id"},
+        "result": {"enum": ["APPLIED", "CONTEXT", "EXCEPTION"]},
+        "task_id": {"$ref": "#/$defs/text"},
+        "operation": {"enum": ["ADD", "UPDATE", "DELETE"]}
+      },
+      "if": {"properties": {"result": {"const": "APPLIED"}}},
+      "then": {"required": ["task_id", "operation"]},
+      "else": {"not": {"anyOf": [{"required": ["task_id"]}, {"required": ["operation"]}]}}
+    },
+    "verification": {
+      "type": "object", "additionalProperties": false,
+      "required": ["review_version", "reviews", "independent", "adjudication", "source_map", "audio", "critical", "field_evidence"],
+      "properties": {
+        "review_version": {"$ref": "#/$defs/sha"},
+        "reviews": {
+          "type": "object", "required": ["completeness", "grounding", "matching"], "additionalProperties": false,
+          "properties": {
+            "completeness": {"$ref": "#/$defs/sha"},
+            "grounding": {"$ref": "#/$defs/sha"},
+            "matching": {"$ref": "#/$defs/sha"}
+          }
+        },
+        "independent": {"$ref": "#/$defs/sha"},
+        "adjudication": {"$ref": "#/$defs/sha"},
+        "source_map": {"$ref": "#/$defs/sha"},
+        "audio": {"$ref": "#/$defs/sha"},
+        "critical": {"$ref": "#/$defs/sha"},
+        "field_evidence": {"const": 1}
+      }
+    },
+    "plan": {
+      "type": "object", "additionalProperties": false,
+      "required": ["protocol_contract", "meeting_id", "case_id", "meeting_date", "date_basis", "source_sha256",
+                   "workbook_sha256", "summary", "items", "constraints", "operations", "dispositions", "exceptions", "context"],
+      "properties": {
+        "protocol_contract": {"const": "1"},
+        "meeting_id": {"type": "string", "pattern": "^M-[0-9]{6,}$"},
+        "case_id": {"type": "string", "pattern": "^[MC]-[0-9]{6,}$"},
+        "meeting_date": {"$ref": "#/$defs/date"},
+        "date_basis": {"type": ["string", "null"]},
+        "source_sha256": {"$ref": "#/$defs/sha"},
+        "workbook_sha256": {"$ref": "#/$defs/sha"},
+        "summary": {"$ref": "#/$defs/text"},
+        "items": {"type": "array", "items": {"$ref": "#/$defs/item"}},
+        "constraints": {"type": "array", "items": {"$ref": "#/$defs/constraint"}},
+        "operations": {"type": "array", "items": {"$ref": "#/$defs/operation"}},
+        "dispositions": {"type": "array", "items": {"$ref": "#/$defs/disposition"}},
+        "exceptions": {"type": "array", "items": {"$ref": "#/$defs/exception"}},
+        "context": {"type": "array", "items": {"$ref": "#/$defs/context"}},
+        "external_basis": {
+          "type": "object", "required": ["previous_output_sha256", "reason"],
+          "properties": {"previous_output_sha256": {"$ref": "#/$defs/sha"}, "reason": {"$ref": "#/$defs/text"}}
+        },
+        "corrects_run": {"type": "string", "pattern": "^run-[a-f0-9]{20}$"},
+        "correction_reason": {"$ref": "#/$defs/text"},
+        "previous_source_sha256": {"$ref": "#/$defs/sha"},
+        "previous_meeting_date": {"$ref": "#/$defs/date"},
+        "verification": {"$ref": "#/$defs/verification"}
+      },
+      "dependentRequired": {
+        "previous_source_sha256": ["corrects_run", "correction_reason"],
+        "previous_meeting_date": ["corrects_run", "previous_source_sha256", "correction_reason"]
+      }
+    }
+  }
+}

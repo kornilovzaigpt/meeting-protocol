@@ -1,0 +1,365 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://meeting-protocol.invalid/schemas/comparison.schema.json",
+  "title": "Сверка двух проходов или новая версия расшифровки",
+  "description": "Первый объект передаётся в merge, второй в revise. Ссылки на WAV задаются путями от корня проекта. interval задаёт полуоткрытый интервал в миллисекундах, span задаёт позиции символов в итоговой реплике.",
+  "oneOf": [{"$ref":"#/$defs/merge"},{"$ref":"#/$defs/revise"}],
+  "$defs": {
+    "merge": {
+      "type": "object",
+      "properties": {
+        "boundaries": {
+          "type": "object",
+          "minProperties": 0,
+          "propertyNames": {"pattern":"^chunk-[0-9]{3,}$"},
+          "additionalProperties": {"$ref":"#/$defs/boundary"}
+        },
+        "matches": {
+          "type": "object",
+          "minProperties": 0,
+          "propertyNames": {"pattern":"^F-chunk-[0-9]{3,}:[1-9][0-9]*$"},
+          "additionalProperties": {
+            "oneOf": [
+              {"type":"string","pattern":"^(?:chunk-[0-9]{3,}:[1-9][0-9]*|[QS]-[0-9]+)$"},
+              {"$ref":"#/$defs/match"}
+            ]
+          }
+        },
+        "issues": {"type":"array","items":{"$ref":"#/$defs/issue"}},
+        "comparisons": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {"pattern":"^chunk-[0-9]{3,}$"},
+          "additionalProperties": {"type":"string","pattern":"\\S"}
+        },
+        "topics": {
+          "type": "object",
+          "minProperties": 0,
+          "propertyNames": {"pattern":"^(?:chunk-[0-9]{3,}:[1-9][0-9]*|S-[0-9]+)$"},
+          "additionalProperties": {"type":"string","pattern":"^(?=[^\\r\\n]*\\S)[^\\r\\n\\u0000]+$"}
+        },
+        "distinct_from": {
+          "type": "object",
+          "minProperties": 0,
+          "propertyNames": {"pattern":"^M-[0-9]{6}$"},
+          "additionalProperties": {"type":"string","pattern":"\\S"}
+        },
+        "distinct_repetitions": {
+          "type": "object",
+          "minProperties": 0,
+          "propertyNames": {"pattern":"^(?:chunk-[0-9]{3,}:[1-9][0-9]*|S-[0-9]+)$"},
+          "additionalProperties": {"type":"string","pattern":"\\S"}
+        },
+        "supplements": {
+          "type": "object",
+          "minProperties": 0,
+          "propertyNames": {"pattern":"^S-[0-9]+$"},
+          "additionalProperties": {"$ref":"#/$defs/supplement"}
+        },
+        "cross_references": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "earlier": {"type":"string","pattern":"^(?:chunk-[0-9]{3,}:[1-9][0-9]*|S-[0-9]+)$"},
+              "later": {"type":"string","pattern":"^(?:chunk-[0-9]{3,}:[1-9][0-9]*|S-[0-9]+)$"},
+              "reason": {"type":"string","pattern":"\\S"}
+            },
+            "required": ["earlier","later","reason"],
+            "additionalProperties": false
+          }
+        },
+        "parallel": {
+          "type": "object",
+          "minProperties": 0,
+          "propertyNames": {"pattern":"^[0-9a-f]{64}$"},
+          "additionalProperties": {"$ref":"#/$defs/track"}
+        },
+        "reference": {
+          "type": "object",
+          "minProperties": 0,
+          "propertyNames": {"pattern":"^[1-9][0-9]*$"},
+          "additionalProperties": {"$ref":"#/$defs/reference"}
+        }
+      },
+      "required": ["boundaries","matches","issues","comparisons"],
+      "additionalProperties": false
+    },
+    "boundary": {
+      "type": "object",
+      "properties": {
+        "review": {"type":"string","pattern":"\\S"},
+        "duplicates": {
+          "type": "object",
+          "minProperties": 0,
+          "propertyNames": {"pattern":"^(?:chunk-[0-9]{3,}:[1-9][0-9]*|S-[0-9]+)$"},
+          "additionalProperties": {"type":"string","pattern":"^(?:chunk-[0-9]{3,}:[1-9][0-9]*|S-[0-9]+)$"}
+        },
+        "clips": {
+          "type": "array",
+          "items": {"type":"string","pattern":"^(?![/\\\\])(?!(?:.*[/\\\\])?\\.\\.(?:[/\\\\]|$))[^:\\r\\n]+$"},
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "interval": {
+          "type": "array",
+          "prefixItems": [{"type":"integer","minimum":0},{"type":"integer","minimum":0}],
+          "minItems": 2,
+          "maxItems": 2
+        }
+      },
+      "required": ["review"],
+      "additionalProperties": false
+    },
+    "match": {
+      "type": "object",
+      "properties": {
+        "target": {"type":"string","pattern":"^(?:chunk-[0-9]{3,}:[1-9][0-9]*|[QS]-[0-9]+)$"},
+        "reason": {"type":"string","pattern":"\\S"},
+        "disputed": {"type":"boolean"},
+        "clips": {
+          "type": "array",
+          "items": {"type":"string","pattern":"^(?![/\\\\])(?!(?:.*[/\\\\])?\\.\\.(?:[/\\\\]|$))[^:\\r\\n]+$"},
+          "minItems": 1,
+          "uniqueItems": true
+        }
+      },
+      "required": ["target","reason"],
+      "additionalProperties": false,
+      "if": {"required":["disputed"],"properties":{"disputed":{"const":true}}},
+      "then": {"properties":{"target":{"type":"string","pattern":"^Q-[0-9]+$"}}}
+    },
+    "issue": {
+      "type": "object",
+      "properties": {
+        "id": {"type":"string","pattern":"^Q-[0-9]+$"},
+        "segment": {"type":"string","pattern":"^(?:chunk-[0-9]{3,}:[1-9][0-9]*|S-[0-9]+)$"},
+        "status": {"enum":["resolved","unresolved"]},
+        "question": {"type":"string","pattern":"\\S"},
+        "variants": {"type":"array","items":{"type":"string","pattern":"\\S"}},
+        "risk": {"type":"string","pattern":"\\S"},
+        "recommendation": {"type":"string","pattern":"\\S"},
+        "uncertain_quote": {"type":"string","pattern":"^(?=[^\\r\\n]*\\S)[^\\r\\n\\u0000]+$"},
+        "span": {
+          "type": "array",
+          "prefixItems": [{"type":"integer","minimum":0},{"type":"integer","minimum":1}],
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "interval": {
+          "type": "array",
+          "prefixItems": [{"type":"integer","minimum":0},{"type":"integer","minimum":1}],
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "clips": {
+          "type": "array",
+          "items": {"type":"string","pattern":"^(?![/\\\\])(?!(?:.*[/\\\\])?\\.\\.(?:[/\\\\]|$))[^:\\r\\n]+$"},
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "reason": {"type":"string","pattern":"\\S"},
+        "before": {"type":"string","pattern":"^(?=[^\\r\\n]*\\S)[^\\r\\n\\u0000]+$"},
+        "replacement": {"type":"string","pattern":"^(?=[^\\r\\n]*\\S)[^\\r\\n\\u0000]+$"}
+      },
+      "required": ["id","segment","status","question","variants","clips","reason"],
+      "additionalProperties": false,
+      "if": {"properties":{"status":{"const":"unresolved"}}},
+      "then": {"required":["risk","recommendation"],"not":{"required":["replacement"]}},
+      "dependentRequired": {"uncertain_quote":["interval"],"span":["uncertain_quote"],"before":["replacement"]}
+    },
+    "reference": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "target": {"type":"string","pattern":"^(?:chunk-[0-9]{3,}:[1-9][0-9]*|[QS]-[0-9]+)$"},
+            "result": {"type":"string","pattern":"\\S"},
+            "disputed": {"type":"boolean"}
+          },
+          "required": ["target","result"],
+          "additionalProperties": false,
+          "if": {"required":["disputed"],"properties":{"disputed":{"const":true}}},
+          "then": {"properties":{"target":{"type":"string","pattern":"^Q-[0-9]+$"}}}
+        },
+        {
+          "type": "object",
+          "properties": {
+            "target": {"type":"string","pattern":"^chunk-[0-9]{3,}$"},
+            "status": {"const":"not_heard"},
+            "interval": {
+              "type": "array",
+              "prefixItems": [{"type":"integer","minimum":0},{"type":"integer","minimum":1}],
+              "minItems": 2,
+              "maxItems": 2
+            },
+            "clips": {
+              "type": "array",
+              "items": {"type":"string","pattern":"^(?![/\\\\])(?!(?:.*[/\\\\])?\\.\\.(?:[/\\\\]|$))[^:\\r\\n]+$"},
+              "minItems": 1,
+              "uniqueItems": true
+            },
+            "result": {"type":"string","pattern":"\\S"}
+          },
+          "required": ["target","status","interval","clips","result"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "supplement": {
+      "type": "object",
+      "properties": {
+        "chunk": {"type":"string","pattern":"^chunk-[0-9]{3,}$"},
+        "start_ms": {"type":"integer","minimum":0},
+        "end_ms": {"type":"integer","minimum":1},
+        "text": {"type":"string","pattern":"^(?=[^\\r\\n]*\\S)[^\\r\\n\\u0000]+$"},
+        "reason": {"type":"string","pattern":"\\S"},
+        "clips": {
+          "type": "array",
+          "items": {"type":"string","pattern":"^(?![/\\\\])(?!(?:.*[/\\\\])?\\.\\.(?:[/\\\\]|$))[^:\\r\\n]+$"},
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "flags": {
+          "type": "array",
+          "items": {"enum":["unclear","overlap","quiet","cut","intonation","correction","negation"]},
+          "uniqueItems": true
+        },
+        "topic": {"type":"string","pattern":"^(?=[^\\r\\n]*\\S)[^\\r\\n\\u0000]+$"},
+        "speaker": {"anyOf":[{"type":"string","pattern":"^(?=[^\\r\\n]*\\S)[^\\r\\n\\u0000]+$"},{"type":"null"}]},
+        "speaker_status": {"enum":["unknown","tentative","confirmed"]},
+        "speaker_basis": {"anyOf":[{"type":"string","pattern":"\\S"},{"type":"null"}]}
+      },
+      "required": ["chunk","start_ms","end_ms","text","reason","clips"],
+      "additionalProperties": false,
+      "if": {"required":["speaker_status"],"properties":{"speaker_status":{"enum":["confirmed","tentative"]}}},
+      "then": {
+        "required": ["speaker","speaker_basis"],
+        "properties": {
+          "speaker": {"type":"string","pattern":"^(?=[^\\r\\n]*\\S)[^\\r\\n\\u0000]+$"},
+          "speaker_basis": {"type":"string","pattern":"\\S"}
+        }
+      },
+      "else": {"properties":{"speaker":{"type":"null"}}}
+    },
+    "track": {
+      "type": "object",
+      "properties": {
+        "alignment": {"type":"string","pattern":"\\S"},
+        "result": {"type":"string","pattern":"\\S"},
+        "status": {"enum":["aligned","unconfirmed"]},
+        "checked": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {"pattern":"^chunk-[0-9]{3,}$"},
+          "additionalProperties": {"type":"string","pattern":"\\S"}
+        },
+        "anchors": {"type":"array","items":{"$ref":"#/$defs/anchor"}},
+        "issues": {"type":"array","items":{"type":"string","pattern":"^Q-[0-9]+$"},"uniqueItems":true}
+      },
+      "required": ["alignment","result","status","checked"],
+      "additionalProperties": false,
+      "if": {"properties":{"status":{"const":"aligned"}}},
+      "then": {"required":["anchors"],"properties":{"anchors":{"minItems":2}}},
+      "else": {"properties":{"issues":{"maxItems":0}}}
+    },
+    "anchor": {
+      "type": "object",
+      "properties": {
+        "main_ms": {"type":"integer","minimum":0},
+        "parallel_ms": {"type":"integer","minimum":0},
+        "basis": {"type":"string","pattern":"\\S"},
+        "main_clips": {
+          "type": "array",
+          "items": {"type":"string","pattern":"^(?![/\\\\])(?!(?:.*[/\\\\])?\\.\\.(?:[/\\\\]|$))[^:\\r\\n]+$"},
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "parallel_clips": {
+          "type": "array",
+          "items": {"type":"string","pattern":"^(?![/\\\\])(?!(?:.*[/\\\\])?\\.\\.(?:[/\\\\]|$))[^:\\r\\n]+$"},
+          "minItems": 1,
+          "uniqueItems": true
+        }
+      },
+      "required": ["main_ms","parallel_ms","basis"],
+      "additionalProperties": false,
+      "dependentRequired": {"main_clips":["parallel_clips"],"parallel_clips":["main_clips"]}
+    },
+    "revise": {
+      "type": "object",
+      "properties": {
+        "source_sha256": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+        "agent": {"type":"string","pattern":"\\S"},
+        "reason": {"type":"string","pattern":"\\S"},
+        "changes": {"type":"array","items":{"$ref":"#/$defs/change"},"minItems":1}
+      },
+      "required": ["source_sha256","agent","reason","changes"],
+      "additionalProperties": false
+    },
+    "change": {
+      "type": "object",
+      "properties": {
+        "paragraph": {"type":"integer","minimum":1},
+        "before": {"type":"string","pattern":"^(?=[^\\r\\n]*\\S)[^\\r\\n\\u0000]+$"},
+        "replacement": {"type":"string","pattern":"^(?=[^\\r\\n]*\\S)[^\\r\\n\\u0000]+$"},
+        "clips": {
+          "type": "array",
+          "items": {"type":"string","pattern":"^(?![/\\\\])(?!(?:.*[/\\\\])?\\.\\.(?:[/\\\\]|$))[^:\\r\\n]+$"},
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "reason": {"type":"string","pattern":"\\S"},
+        "interval": {
+          "type": "array",
+          "prefixItems": [{"type":"integer","minimum":0},{"type":"integer","minimum":1}],
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "status": {"enum":["resolved","unresolved","confirmed"]},
+        "resolves": {
+          "type": "array",
+          "items": {"type":"string","pattern":"^(?:Q-[0-9]+|R-[1-9][0-9]*-[1-9][0-9]*)$"},
+          "uniqueItems": true
+        },
+        "question": {"type":"string","pattern":"\\S"},
+        "variants": {"type":"array","items":{"type":"string","pattern":"\\S"}},
+        "risk": {"type":"string","pattern":"\\S"},
+        "recommendation": {"type":"string","pattern":"\\S"},
+        "uncertain_quote": {"type":"string","pattern":"^(?=[^\\r\\n]*\\S)[^\\r\\n\\u0000]+$"},
+        "span": {
+          "type": "array",
+          "prefixItems": [{"type":"integer","minimum":0},{"type":"integer","minimum":1}],
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "speaker": {"anyOf":[{"type":"string","pattern":"^(?=[^\\r\\n]*\\S)[^\\r\\n\\u0000]+$"},{"type":"null"}]},
+        "speaker_status": {"enum":["unknown","tentative","confirmed"]},
+        "speaker_basis": {"anyOf":[{"type":"string","pattern":"\\S"},{"type":"null"}]}
+      },
+      "required": ["paragraph","before","replacement","clips","reason"],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "required": ["speaker_status"],
+            "properties": {"speaker_status":{"enum":["confirmed","tentative"]}}
+          },
+          "then": {
+            "required": ["speaker","speaker_basis"],
+            "properties": {
+              "speaker": {"type":"string","pattern":"^(?=[^\\r\\n]*\\S)[^\\r\\n\\u0000]+$"},
+              "speaker_basis": {"type":"string","pattern":"\\S"}
+            }
+          },
+          "else": {"properties":{"speaker":{"type":"null"}}}
+        },
+        {
+          "if": {"required":["status"],"properties":{"status":{"const":"unresolved"}}},
+          "then": {"required":["question","risk","recommendation","uncertain_quote","variants"]}
+        }
+      ],
+      "dependentRequired": {"span":["uncertain_quote"],"speaker":["speaker_status"],"speaker_basis":["speaker_status"]}
+    }
+  }
+}

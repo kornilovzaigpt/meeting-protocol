@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://meeting-protocol.invalid/schemas/evidence.schema.json",
+  "title": "Ссылка на точную цитату или итоговый индекс доказательств",
+  "description": "Существование цитаты и происхождение проверяет review.py по карте конкретной встречи.",
+  "oneOf": [
+    {"$ref": "#/$defs/citation"},
+    {"$ref": "#/$defs/index"}
+  ],
+  "$defs": {
+    "text": {"type": "string", "pattern": "\\S"},
+    "id": {"type": "string", "pattern": "^[\\w.-]{1,60}$"},
+    "sha": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "time": {"type": ["string", "null"], "pattern": "^\\d{2,}:[0-5]\\d:[0-5]\\d(?:\\.\\d{3})?$"},
+    "paragraph": {"type": "integer", "minimum": 1},
+    "short": {
+      "type": "array",
+      "prefixItems": [{"$ref": "#/$defs/paragraph"}, {"$ref": "#/$defs/text"}],
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "object": {
+      "type": "object",
+      "required": ["paragraph", "quote"],
+      "additionalProperties": false,
+      "properties": {
+        "paragraph": {"$ref": "#/$defs/paragraph"},
+        "quote": {"$ref": "#/$defs/text"},
+        "time_start": {"$ref": "#/$defs/time"},
+        "time_end": {"$ref": "#/$defs/time"},
+        "speaker": {"type": ["string", "null"]},
+        "speaker_status": {"enum": ["unknown", "reported", "tentative", "confirmed"]},
+        "speaker_basis": {"type": ["string", "null"]},
+        "original": {"$ref": "#/$defs/text", "description": "Путь к снимку относительно корня проекта."},
+        "original_sha256": {"$ref": "#/$defs/sha"},
+        "origin": {
+          "type": "object",
+          "properties": {
+            "source_paragraph": {"$ref": "#/$defs/paragraph"},
+            "docx_paragraph": {"$ref": "#/$defs/paragraph"},
+            "cue": {"$ref": "#/$defs/paragraph"},
+            "segment": {"$ref": "#/$defs/text"},
+            "local_start_ms": {"type": "integer", "minimum": 0},
+            "local_end_ms": {"type": "integer", "minimum": 1},
+            "duplicates": {"type": "array", "items": {"$ref": "#/$defs/text"}}
+          }
+        }
+      }
+    },
+    "citation": {"oneOf": [{"$ref": "#/$defs/short"}, {"$ref": "#/$defs/object"}]},
+    "citations": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/citation"}},
+    "expanded": {
+      "$ref": "#/$defs/object",
+      "required": ["paragraph", "quote", "time_start", "time_end", "speaker", "speaker_status",
+                   "speaker_basis", "original", "original_sha256", "origin"]
+    },
+    "expandedList": {
+      "type": "array", "minItems": 1, "uniqueItems": true,
+      "items": {"$ref": "#/$defs/expanded"}
+    },
+    "index": {
+      "type": "object",
+      "description": "Содержимое 06-decisions/evidence.json. Ключ — ID пункта или ограничения.",
+      "propertyNames": {"$ref": "#/$defs/id"},
+      "additionalProperties": {"$ref": "#/$defs/expandedList"}
+    },
+    "field": {"enum": ["C", "D", "E", "F", "G", "I", "J", "K", "DELETE"]},
+    "fields": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/field"}},
+    "fieldInput": {
+      "type": "object", "minProperties": 1,
+      "propertyNames": {"$ref": "#/$defs/field"},
+      "additionalProperties": {"$ref": "#/$defs/citations"}
+    },
+    "fieldOutput": {
+      "type": "object", "minProperties": 1,
+      "propertyNames": {"$ref": "#/$defs/field"},
+      "additionalProperties": {"$ref": "#/$defs/expandedList"}
+    }
+  }
+}

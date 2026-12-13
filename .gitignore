@@ -1,0 +1,33 @@
+__pycache__/
+*.py[cod]
+.venv/
+.uv-cache/
+.meeting-protocol/
+.work/
+pilot/
+release/
+output/
+Входящие/
+Архив совещаний/
+Справочники/
+Аналитика/
+Последняя сводка.md
+*.log
+*.zip
+*.zip.sha256
+*.m4a
+*.wav
+*.aac
+*.ogg
+*.flac
+*.opus
+*.mp3
+*.mp4
+*.webm
+*.xlsx
+!meeting-protocol/assets/demo/input.xlsx
+*.docx
+*.srt
+*.vtt
+.env
+.env.*

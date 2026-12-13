@@ -1,0 +1,301 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://meeting-protocol.invalid/schemas/history.schema.json",
+  "title": "История протокола совещаний",
+  "description": "Схема одного манифеста, одной строки changes.jsonl, записи реестра запусков или события изменения поля. Сопоставление хешей с байтами, порядка запусков, ID и цитат выполняет обработчик.",
+  "oneOf": [
+    {"$ref": "#/$defs/run"},
+    {"$ref": "#/$defs/baseline"},
+    {"$ref": "#/$defs/external"},
+    {"$ref": "#/$defs/indexes"},
+    {"$ref": "#/$defs/change"},
+    {"$ref": "#/$defs/registryEntry"},
+    {"$ref": "#/$defs/fieldEvent"}
+  ],
+  "$defs": {
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "runId": {"type": "string", "pattern": "^run-[0-9a-f]{20}$"},
+    "meeting": {"type": "string", "pattern": "^M-[0-9]{6}$"},
+    "case": {"type": "string", "pattern": "^[MC]-[0-9]{6}$"},
+    "correction": {"type": "string", "pattern": "^C-[0-9]{6}$"},
+    "day": {"type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "format": "date"},
+    "text": {"type": "string", "pattern": "\\S"},
+    "path": {"type": "string", "minLength": 1, "pattern": "^(?![\\\\/])(?!.*(?:^|[\\\\/])\\.\\.(?:[\\\\/]|$))[^:\\u0000]+$"},
+    "optionalRun": {"anyOf": [{"$ref": "#/$defs/runId"}, {"type": "null"}]},
+    "optionalHash": {"anyOf": [{"$ref": "#/$defs/sha256"}, {"type": "null"}]},
+    "externalBasis": {
+      "type": "object",
+      "required": ["previous_output_sha256", "reason"],
+      "properties": {
+        "previous_output_sha256": {"$ref": "#/$defs/sha256"},
+        "reason": {"$ref": "#/$defs/text"}
+      }
+    },
+    "runFiles": {
+      "type": "object",
+      "required": ["before.xlsx", "after.xlsx", "source.txt", "decisions.json", "changes.jsonl", "journal.md", "processor.py"],
+      "properties": {
+        "before.xlsx": {"$ref": "#/$defs/sha256"},
+        "after.xlsx": {"$ref": "#/$defs/sha256"},
+        "source.txt": {"$ref": "#/$defs/sha256"},
+        "decisions.json": {"$ref": "#/$defs/sha256"},
+        "changes.jsonl": {"$ref": "#/$defs/sha256"},
+        "journal.md": {"$ref": "#/$defs/sha256"},
+        "processor.py": {"$ref": "#/$defs/sha256"},
+        "previous-current.xlsx": {"$ref": "#/$defs/sha256"},
+        "displaced-current.xlsx": {"$ref": "#/$defs/sha256"}
+      },
+      "additionalProperties": false
+    },
+    "run": {
+      "type": "object",
+      "description": "Файл history/run-…/manifest.json. У перенесённых старых запусков могут отсутствовать версия, номера и идентификаторы.",
+      "required": ["processed_at_utc", "meeting_date", "source_sha256", "before_sha256", "after_sha256",
+                   "plan_sha256", "operation_count", "files"],
+      "properties": {
+        "history_version": {"const": 2},
+        "processed_at_utc": {"type": "string", "format": "date-time"},
+        "source_name": {"$ref": "#/$defs/text"},
+        "input_workbook_name": {"$ref": "#/$defs/text"},
+        "meeting_date": {"$ref": "#/$defs/day"},
+        "source_sha256": {"$ref": "#/$defs/sha256"},
+        "before_sha256": {"$ref": "#/$defs/sha256"},
+        "after_sha256": {"$ref": "#/$defs/sha256"},
+        "plan_sha256": {"$ref": "#/$defs/sha256"},
+        "operation_count": {"type": "integer", "minimum": 0},
+        "project_mode": {"type": "boolean"},
+        "sequence": {"type": "integer", "minimum": 1},
+        "previous_run": {"$ref": "#/$defs/optionalRun"},
+        "previous_manifest_sha256": {"$ref": "#/$defs/optionalHash"},
+        "current_at_start_sha256": {"$ref": "#/$defs/optionalHash"},
+        "meeting_id": {"$ref": "#/$defs/text"},
+        "case_id": {"$ref": "#/$defs/case"},
+        "corrects_run": {"$ref": "#/$defs/runId"},
+        "correction_reason": {"$ref": "#/$defs/text"},
+        "previous_source_sha256": {"$ref": "#/$defs/sha256"},
+        "previous_meeting_date": {"$ref": "#/$defs/day"},
+        "date_basis": {"type": ["string", "null"]},
+        "external_basis": {"$ref": "#/$defs/externalBasis"},
+        "displaced_current_sha256": {"$ref": "#/$defs/sha256"},
+        "files": {"$ref": "#/$defs/runFiles"}
+      },
+      "dependentRequired": {
+        "sequence": ["project_mode", "previous_run", "previous_manifest_sha256", "current_at_start_sha256"],
+        "previous_source_sha256": ["history_version", "corrects_run", "correction_reason"],
+        "previous_meeting_date": ["history_version", "corrects_run"]
+      },
+      "allOf": [
+        {
+          "if": {"required": ["history_version"]},
+          "then": {
+            "required": ["sequence", "meeting_id", "source_name", "input_workbook_name"],
+            "properties": {"project_mode": {"const": true}, "meeting_id": {"$ref": "#/$defs/meeting"}}
+          }
+        },
+        {
+          "if": {"required": ["sequence"], "properties": {"sequence": {"const": 1}}},
+          "then": {
+            "properties": {"previous_run": {"type": "null"}, "previous_manifest_sha256": {"type": "null"}},
+            "not": {"required": ["corrects_run"]}
+          }
+        },
+        {
+          "if": {"required": ["sequence"], "properties": {"sequence": {"minimum": 2}}},
+          "then": {"properties": {"previous_run": {"$ref": "#/$defs/runId"}, "previous_manifest_sha256": {"$ref": "#/$defs/sha256"}}}
+        },
+        {
+          "if": {"required": ["corrects_run"]},
+          "then": {"properties": {"case_id": {"$ref": "#/$defs/correction"}}}
+        },
+        {
+          "if": {"required": ["case_id"], "properties": {"case_id": {"$ref": "#/$defs/correction"}}},
+          "then": {"required": ["correction_reason"]}
+        },
+        {
+          "if": {"required": ["case_id", "corrects_run", "history_version"]},
+          "then": {"required": ["previous_source_sha256", "correction_reason"]}
+        },
+        {
+          "if": {"required": ["external_basis"]},
+          "then": {"properties": {"files": {"required": ["previous-current.xlsx"]}}},
+          "else": {"properties": {"files": {"not": {"required": ["previous-current.xlsx"]}}}}
+        },
+        {
+          "if": {"required": ["displaced_current_sha256"]},
+          "then": {"properties": {"files": {"required": ["displaced-current.xlsx"]}}},
+          "else": {"properties": {"files": {"not": {"required": ["displaced-current.xlsx"]}}}}
+        }
+      ],
+      "additionalProperties": false
+    },
+    "baseline": {
+      "type": "object",
+      "required": ["sha256", "run"],
+      "properties": {"sha256": {"$ref": "#/$defs/sha256"}, "run": {"$ref": "#/$defs/runId"}},
+      "additionalProperties": false
+    },
+    "notMeeting": {
+      "type": "object",
+      "required": ["meeting_id", "meeting_date", "author", "source", "evidence", "op", "selected"],
+      "properties": {
+        "meeting_id": {"type": "null"},
+        "meeting_date": {"type": "null"},
+        "author": {"type": "null"},
+        "source": {"type": "null"},
+        "evidence": {"const": []},
+        "op": {"const": "EXTERNAL"},
+        "selected": {"type": ["boolean", "null"]}
+      }
+    },
+    "external": {
+      "type": "object",
+      "description": "Отдельный манифест сохранённой внешней редакции. Автор и дата изменения по самой книге не устанавливаются.",
+      "allOf": [{"$ref": "#/$defs/notMeeting"}],
+      "required": ["kind", "edit_id", "run", "basis", "before_snapshot", "after_snapshot", "files"],
+      "properties": {
+        "kind": {"const": "external"},
+        "edit_id": {"type": "string", "pattern": "^E-[0-9a-f]{20}(-displaced)?$"},
+        "run": {"$ref": "#/$defs/runId"},
+        "selected": {"type": "boolean"},
+        "basis": {"$ref": "#/$defs/text"},
+        "before_snapshot": {"$ref": "#/$defs/path"},
+        "after_snapshot": {"$ref": "#/$defs/path"},
+        "files": {
+          "type": "object",
+          "required": ["previous.xlsx", "external.xlsx", "differences.json"],
+          "properties": {
+            "previous.xlsx": {"$ref": "#/$defs/sha256"},
+            "external.xlsx": {"$ref": "#/$defs/sha256"},
+            "differences.json": {"$ref": "#/$defs/sha256"}
+          },
+          "additionalProperties": false
+        }
+      },
+      "unevaluatedProperties": false
+    },
+    "indexes": {
+      "type": "object",
+      "required": ["version", "runs", "files"],
+      "properties": {
+        "version": {"enum": [1, 2]},
+        "runs": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/runId"}},
+        "files": {
+          "type": "object",
+          "required": ["task-history.json", "latest-tasks.json", "decision-history.json", "meeting-index.json",
+                       "source-index.json", "evidence-index.json", "external-edits.json", "deadline-history.json",
+                       "owner-history.json", "status-history.json"],
+          "maxProperties": 10,
+          "additionalProperties": {"$ref": "#/$defs/sha256"}
+        }
+      },
+      "additionalProperties": false
+    },
+    "citation": {
+      "type": "object",
+      "required": ["paragraph", "quote"],
+      "properties": {
+        "paragraph": {"type": "integer", "minimum": 1},
+        "quote": {"$ref": "#/$defs/text"},
+        "original": {"$ref": "#/$defs/path"},
+        "original_sha256": {"$ref": "#/$defs/sha256"},
+        "time_start": {"type": ["string", "integer", "null"]},
+        "time_end": {"type": ["string", "integer", "null"]},
+        "speaker": {"type": ["string", "null"]}
+      },
+      "dependentRequired": {"original_sha256": ["original"]}
+    },
+    "citations": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/citation"}},
+    "row": {
+      "type": "object",
+      "propertyNames": {"pattern": "^[A-Z]{1,3}$"},
+      "additionalProperties": {"type": "string"}
+    },
+    "change": {
+      "type": "object",
+      "description": "Одна запись changes.jsonl. Снимки содержат также существовавшие в строке значения за пределами B–K.",
+      "required": ["op", "task_id", "row", "before", "after", "evidence"],
+      "not": {"required": ["kind"]},
+      "properties": {
+        "op": {"enum": ["ADD", "UPDATE", "DELETE"]},
+        "task_id": {"$ref": "#/$defs/text"},
+        "row": {"type": "integer", "minimum": 9},
+        "before": {"$ref": "#/$defs/row"},
+        "after": {"$ref": "#/$defs/row"},
+        "evidence": {"$ref": "#/$defs/citations"},
+        "field_evidence": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {"enum": ["C", "D", "E", "F", "G", "I", "J", "K", "DELETE"]},
+          "additionalProperties": {"$ref": "#/$defs/citations"}
+        }
+      }
+    },
+    "registryEntry": {
+      "type": "object",
+      "required": ["kind", "run", "meeting_id", "meeting_date", "source", "source_sha256",
+                   "before_snapshot", "after_snapshot", "before_sha256", "after_sha256",
+                   "processed_at_utc", "operations", "originals", "decisions", "outcomes"],
+      "properties": {
+        "kind": {"enum": ["meeting", "correction", "run"]},
+        "run": {"$ref": "#/$defs/runId"},
+        "meeting_id": {"type": ["string", "null"]},
+        "case_id": {"anyOf": [{"$ref": "#/$defs/case"}, {"type": "null"}]},
+        "meeting_date": {"$ref": "#/$defs/day"},
+        "previous_meeting_date": {"$ref": "#/$defs/day"},
+        "corrects_run": {"$ref": "#/$defs/optionalRun"},
+        "previous_run": {"$ref": "#/$defs/optionalRun"},
+        "source": {"$ref": "#/$defs/path"},
+        "source_sha256": {"$ref": "#/$defs/sha256"},
+        "previous_source_sha256": {"$ref": "#/$defs/optionalHash"},
+        "transcript_changed": {"type": "boolean"},
+        "before_snapshot": {"$ref": "#/$defs/path"},
+        "after_snapshot": {"$ref": "#/$defs/path"},
+        "before_sha256": {"$ref": "#/$defs/sha256"},
+        "after_sha256": {"$ref": "#/$defs/sha256"},
+        "processed_at_utc": {"type": "string", "format": "date-time"},
+        "operations": {"type": "integer", "minimum": 0},
+        "originals": {"type": "object", "additionalProperties": {"$ref": "#/$defs/sha256"}},
+        "decisions": {"$ref": "#/$defs/path"},
+        "outcomes": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 0}}
+      }
+    },
+    "fieldEvent": {
+      "type": "object",
+      "required": ["kind", "run", "task_id", "field", "before", "after", "before_snapshot",
+                   "after_snapshot", "meeting_date", "meeting_id", "source", "evidence"],
+      "properties": {
+        "kind": {"enum": ["baseline", "meeting", "correction", "external", "external_pending"]},
+        "run": {"$ref": "#/$defs/optionalRun"},
+        "task_id": {"type": ["string", "null"]},
+        "field": {"type": ["string", "null"]},
+        "meeting_date": {"$ref": "#/$defs/day"},
+        "evidence": {"type": "array", "items": {"$ref": "#/$defs/citation"}},
+        "evidence_scope": {"enum": ["field", "operation"]},
+        "before_snapshot": {"anyOf": [{"$ref": "#/$defs/path"}, {"type": "null"}]},
+        "after_snapshot": {"$ref": "#/$defs/path"}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"kind": {"enum": ["external", "external_pending"]}}},
+          "then": {"$ref": "#/$defs/notMeeting"}
+        },
+        {
+          "if": {"properties": {"kind": {"enum": ["meeting", "correction"]}}},
+          "then": {
+            "required": ["source_sha256"],
+            "properties": {
+              "run": {"$ref": "#/$defs/runId"},
+              "source": {"$ref": "#/$defs/path"},
+              "source_sha256": {"$ref": "#/$defs/sha256"},
+              "evidence": {"$ref": "#/$defs/citations"}
+            }
+          }
+        },
+        {
+          "if": {"properties": {"kind": {"const": "correction"}}},
+          "then": {"required": ["corrects_run"], "properties": {"corrects_run": {"$ref": "#/$defs/runId"}}}
+        }
+      ]
+    }
+  }
+}

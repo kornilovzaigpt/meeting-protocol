@@ -1,0 +1,266 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://meeting-protocol.invalid/schemas/transcript.schema.json",
+  "title": "Карта реплик либо сводный отчёт о прохождении записи",
+  "description": "merged-transcript.json содержит массив. Числа времени у звука заданы в миллисекундах, в origin локально по исходному файлу. В transcription-coverage.json хранятся количественные данные и хеши, без оценки процента правильности речи.",
+  "oneOf": [
+    {"type":"array","items":{"oneOf":[{"$ref":"#/$defs/spoken"},{"$ref":"#/$defs/exported"}]}},
+    {"$ref":"#/$defs/report"},
+    {
+      "type": "object",
+      "properties": {
+        "audio": {"const":false},
+        "source_sha256": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+        "paragraphs": {"type":"integer","minimum":1}
+      },
+      "required": ["audio","source_sha256","paragraphs"],
+      "additionalProperties": false
+    }
+  ],
+  "$defs": {
+    "audio": {
+      "type": "object",
+      "properties": {
+        "segment": {"type":"string","pattern":"^(?:chunk-[0-9]{3,}:[1-9][0-9]*|S-[0-9]+)$"},
+        "local_start_ms": {"type":"integer","minimum":0},
+        "local_end_ms": {"type":"integer","minimum":1},
+        "duplicates": {
+          "type": "array",
+          "items": {"type":"string","pattern":"^(?:chunk-[0-9]{3,}:[1-9][0-9]*|S-[0-9]+)$"},
+          "uniqueItems": true
+        }
+      },
+      "required": ["segment","local_start_ms","local_end_ms","duplicates"],
+      "additionalProperties": false
+    },
+    "paragraph": {
+      "type": "object",
+      "properties": {"source_paragraph":{"type":"integer","minimum":1}},
+      "required": ["source_paragraph"],
+      "additionalProperties": false
+    },
+    "docx": {
+      "type": "object",
+      "properties": {"docx_paragraph":{"type":"integer","minimum":1}},
+      "required": ["docx_paragraph"],
+      "additionalProperties": false
+    },
+    "cue": {
+      "type": "object",
+      "properties": {
+        "cue": {"type":"integer","minimum":1},
+        "start_ms": {"type":"integer","minimum":0},
+        "end_ms": {"type":"integer","minimum":1}
+      },
+      "required": ["cue","start_ms","end_ms"],
+      "additionalProperties": false
+    },
+    "spoken": {
+      "type": "object",
+      "properties": {
+        "paragraph": {"type":"integer","minimum":1},
+        "text": {"type":"string","pattern":"^(?=[^\\r\\n]*\\S)[^\\r\\n\\u0000]+$"},
+        "start_ms": {"type":"integer","minimum":0},
+        "end_ms": {"type":"integer","minimum":1},
+        "speaker": {"anyOf":[{"type":"string","pattern":"^(?=[^\\r\\n]*\\S)[^\\r\\n\\u0000]+$"},{"type":"null"}]},
+        "speaker_status": {"enum":["unknown","tentative","confirmed"]},
+        "speaker_basis": {"anyOf":[{"type":"string","pattern":"\\S"},{"type":"null"}]},
+        "original": {"type":"string","pattern":"^(?![/\\\\])(?!(?:.*[/\\\\])?\\.\\.(?:[/\\\\]|$))[^:\\r\\n]+$"},
+        "source_sha256": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+        "unclear": {"type":"boolean"},
+        "origin": {"$ref":"#/$defs/audio"},
+        "flags": {
+          "type": "array",
+          "items": {"enum":["unclear","overlap","quiet","cut","intonation","correction","negation"]},
+          "uniqueItems": true
+        },
+        "issues": {
+          "type": "array",
+          "items": {"type":"string","pattern":"^(?:Q-[0-9]+|R-[1-9][0-9]*-[1-9][0-9]*)$"},
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "paragraph",
+        "text",
+        "start_ms",
+        "end_ms",
+        "speaker",
+        "speaker_status",
+        "speaker_basis",
+        "original",
+        "source_sha256",
+        "unclear",
+        "origin",
+        "flags",
+        "issues"
+      ],
+      "additionalProperties": false,
+      "if": {"required":["speaker_status"],"properties":{"speaker_status":{"enum":["confirmed","tentative"]}}},
+      "then": {
+        "required": ["speaker","speaker_basis"],
+        "properties": {
+          "speaker": {"type":"string","pattern":"^(?=[^\\r\\n]*\\S)[^\\r\\n\\u0000]+$"},
+          "speaker_basis": {"type":"string","pattern":"\\S"}
+        }
+      },
+      "else": {"properties":{"speaker":{"type":"null"}}}
+    },
+    "exported": {
+      "type": "object",
+      "properties": {
+        "paragraph": {"type":"integer","minimum":1},
+        "text": {"type":"string","pattern":"\\S"},
+        "start_ms": {"anyOf":[{"type":"integer","minimum":0},{"type":"null"}]},
+        "end_ms": {"anyOf":[{"type":"integer","minimum":0},{"type":"null"}]},
+        "speaker": {"anyOf":[{"type":"string","pattern":"^(?=[^\\r\\n]*\\S)[^\\r\\n\\u0000]+$"},{"type":"null"}]},
+        "speaker_status": {"enum":["unknown","reported"]},
+        "speaker_basis": {"anyOf":[{"type":"string","pattern":"\\S"},{"type":"null"}]},
+        "original": {"type":"string","pattern":"^(?![/\\\\])(?!(?:.*[/\\\\])?\\.\\.(?:[/\\\\]|$))[^:\\r\\n]+$"},
+        "source_sha256": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+        "unclear": {"type":"boolean"},
+        "origin": {"oneOf":[{"$ref":"#/$defs/paragraph"},{"$ref":"#/$defs/docx"},{"$ref":"#/$defs/cue"}]}
+      },
+      "required": [
+        "paragraph",
+        "text",
+        "start_ms",
+        "end_ms",
+        "speaker",
+        "speaker_status",
+        "speaker_basis",
+        "original",
+        "source_sha256",
+        "unclear",
+        "origin"
+      ],
+      "additionalProperties": false,
+      "if": {"properties":{"speaker_status":{"const":"reported"}}},
+      "then": {
+        "properties": {
+          "speaker": {"type":"string","pattern":"^(?=[^\\r\\n]*\\S)[^\\r\\n\\u0000]+$"},
+          "speaker_basis": {"type":"string","pattern":"\\S"}
+        }
+      },
+      "else": {"properties":{"speaker":{"type":"null"},"speaker_basis":{"type":"null"}}}
+    },
+    "report": {
+      "type": "object",
+      "properties": {
+        "audio": {"const":true},
+        "scope": {"const":"technical_intervals_only"},
+        "duration_ms": {"type":"integer","minimum":1},
+        "covered_ms": {"type":"integer","minimum":1},
+        "warnings": {"type":"array","items":{"type":"string","pattern":"\\S"}},
+        "chunk_count": {"type":"integer","minimum":1},
+        "gaps": {"const":[]},
+        "parts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "source_sha256": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+              "chunk_count": {"type":"integer","minimum":1},
+              "duration_ms": {"type":"integer","minimum":1},
+              "covered_ms": {"type":"integer","minimum":1},
+              "last_chunk": {"type":"string","pattern":"^chunk-[0-9]{3,}$"},
+              "gaps": {"const":[]}
+            },
+            "required": ["source_sha256","chunk_count","duration_ms","covered_ms","last_chunk","gaps"],
+            "additionalProperties": false
+          },
+          "minItems": 1
+        },
+        "manifest_sha256": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+        "primary_chunks": {"type":"integer","minimum":1},
+        "independent_chunks": {"type":"integer","minimum":1},
+        "boundaries": {"type":"integer","minimum":0},
+        "duplicates_removed": {"type":"integer","minimum":0},
+        "independent_findings": {"type":"integer","minimum":0},
+        "discrepancies": {"type":"integer","minimum":0},
+        "resolved": {"type":"integer","minimum":0},
+        "unresolved": {"type":"integer","minimum":0},
+        "paragraphs": {"type":"integer","minimum":0},
+        "report_hashes": {
+          "type": "object",
+          "minProperties": 2,
+          "propertyNames": {"pattern":"^(?:primary|independent)/chunk-[0-9]{3,}$"},
+          "additionalProperties": {"type":"string","pattern":"^[0-9a-f]{64}$"}
+        },
+        "comparison_sha256": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+        "proofs_sha256": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+        "supplements": {"type":"integer","minimum":0},
+        "parallel": {
+          "type": "object",
+          "minProperties": 0,
+          "propertyNames": {"pattern":"^[0-9a-f]{64}$"},
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "duration_ms": {"type":"integer","minimum":1},
+              "chunks": {"type":"integer","minimum":1},
+              "status": {"enum":["aligned","unconfirmed"]},
+              "alignment": {"type":"string","pattern":"\\S"},
+              "result": {"type":"string","pattern":"\\S"},
+              "main_minus_parallel_ms": {"type":"array","items":{"type":"integer"}},
+              "manifest_sha256": {"type":"string","pattern":"^[0-9a-f]{64}$"}
+            },
+            "required": [
+              "duration_ms",
+              "chunks",
+              "status",
+              "alignment",
+              "result",
+              "main_minus_parallel_ms",
+              "manifest_sha256"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "reported_heard_ms": {
+          "type": "object",
+          "properties": {"primary":{"type":"integer","minimum":1},"independent":{"type":"integer","minimum":1}},
+          "required": ["primary","independent"],
+          "additionalProperties": false
+        },
+        "audio_metadata_sha256": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+        "revision": {"type":"integer","minimum":1},
+        "revision_request_sha256": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+        "parent_source_sha256": {"type":"string","pattern":"^[0-9a-f]{64}$"}
+      },
+      "required": [
+        "audio",
+        "scope",
+        "duration_ms",
+        "covered_ms",
+        "warnings",
+        "chunk_count",
+        "gaps",
+        "parts",
+        "manifest_sha256",
+        "primary_chunks",
+        "independent_chunks",
+        "boundaries",
+        "duplicates_removed",
+        "independent_findings",
+        "discrepancies",
+        "resolved",
+        "unresolved",
+        "paragraphs",
+        "report_hashes",
+        "comparison_sha256",
+        "proofs_sha256",
+        "supplements",
+        "parallel",
+        "reported_heard_ms",
+        "audio_metadata_sha256"
+      ],
+      "additionalProperties": false,
+      "dependentRequired": {
+        "revision": ["revision_request_sha256","parent_source_sha256"],
+        "parent_source_sha256": ["revision"],
+        "revision_request_sha256": ["revision"]
+      }
+    }
+  }
+}

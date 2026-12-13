@@ -1,0 +1,4 @@
+interface:
+  display_name: "Протокол совещаний"
+  short_description: "Обновление Excel по записи с цитатами и историей"
+  default_prompt: "Используй $meeting-protocol и обнови протокол."

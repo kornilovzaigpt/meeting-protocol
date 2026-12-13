@@ -1,0 +1,293 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://meeting-protocol.invalid/schemas/review.schema.json",
+  "title": "Входы independent, draft, review и decide",
+  "description": "Для проверки конкретной команды используйте её определение в $defs. Ссылки между записями, подтверждение версий и дословность проверяет координатор.",
+  "oneOf": [
+    {"$ref": "#/$defs/independent"},
+    {"$ref": "#/$defs/draft"},
+    {"$ref": "#/$defs/report"},
+    {"$ref": "#/$defs/decide"}
+  ],
+  "$defs": {
+    "text": {"$ref": "evidence.schema.json#/$defs/text"},
+    "nullable": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/text"}]},
+    "id": {"$ref": "evidence.schema.json#/$defs/id"},
+    "sha": {"$ref": "evidence.schema.json#/$defs/sha"},
+    "citations": {"$ref": "evidence.schema.json#/$defs/citations"},
+    "ids": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/id"}},
+    "refs": {"$ref": "#/$defs/ids", "minItems": 1},
+    "independentItem": {
+      "type": "object",
+      "required": ["id", "title", "evidence"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "title": {"$ref": "#/$defs/text"},
+        "evidence": {"$ref": "#/$defs/citations"}
+      }
+    },
+    "independent": {
+      "type": "object",
+      "required": ["agent", "blind", "source_sha256", "items"],
+      "additionalProperties": false,
+      "properties": {
+        "agent": {"$ref": "#/$defs/text"},
+        "blind": {"const": true},
+        "source_sha256": {"$ref": "#/$defs/sha"},
+        "items": {"type": "array", "items": {"$ref": "#/$defs/independentItem"}},
+        "no_items": {"$ref": "#/$defs/text"}
+      },
+      "if": {"properties": {"items": {"maxItems": 0}}},
+      "then": {"required": ["no_items"]},
+      "else": {"not": {"required": ["no_items"]}}
+    },
+    "item": {
+      "$ref": "#/$defs/independentItem",
+      "type": "object",
+      "required": ["kind", "owner", "owner_basis", "due_raw", "state", "conditions"],
+      "properties": {
+        "kind": {"$ref": "#/$defs/text"},
+        "owner": {"oneOf": [
+          {"$ref": "#/$defs/nullable"},
+          {"type": "array", "uniqueItems": true, "minItems": 1, "items": {"$ref": "#/$defs/text"}}
+        ]},
+        "owner_basis": {"$ref": "#/$defs/text"},
+        "due_raw": {"$ref": "#/$defs/nullable"},
+        "state": {"$ref": "#/$defs/nullable"},
+        "conditions": {"type": "array", "items": {"$ref": "#/$defs/text"}}
+      }
+    },
+    "constraint": {
+      "type": "object",
+      "required": ["id", "kind", "text", "linked_items", "evidence"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "kind": {"$ref": "#/$defs/text"},
+        "text": {"$ref": "#/$defs/text"},
+        "linked_items": {"$ref": "#/$defs/refs"},
+        "evidence": {"$ref": "#/$defs/citations"},
+        "clarification": {
+          "type": "object", "required": ["fields", "reason"], "additionalProperties": false,
+          "description": "Цитата ограничения следует за первоначальной репликой каждого связанного пункта.",
+          "properties": {
+            "fields": {
+              "$ref": "evidence.schema.json#/$defs/fields",
+              "not": {"contains": {"const": "K"}}
+            },
+            "reason": {"$ref": "#/$defs/text"}
+          }
+        }
+      }
+    },
+    "coverage": {
+      "type": "object",
+      "required": ["first", "last"],
+      "additionalProperties": false,
+      "properties": {
+        "first": {"type": "integer", "minimum": 1},
+        "last": {"type": "integer", "minimum": 1},
+        "items": {"$ref": "#/$defs/ids"},
+        "reason": {"$ref": "#/$defs/text"}
+      },
+      "oneOf": [
+        {"required": ["items"], "properties": {"items": {"minItems": 1}}, "not": {"required": ["reason"]}},
+        {"required": ["reason"], "properties": {"items": {"maxItems": 0}}}
+      ]
+    },
+    "context": {
+      "type": "object", "required": ["id", "reason"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "reason": {"$ref": "#/$defs/text"},
+        "evidence": {"$ref": "#/$defs/citations"}
+      }
+    },
+    "exception": {
+      "$ref": "#/$defs/context",
+      "required": ["risk", "recommendation"],
+      "properties": {
+        "risk": {"$ref": "#/$defs/text"},
+        "recommendation": {"$ref": "#/$defs/text"}
+      }
+    },
+    "excelDate": {"oneOf": [{"type": "integer", "minimum": 1, "maximum": 2958465}, {"enum": [null, ""]}]},
+    "values": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "C": {"$ref": "#/$defs/text", "maxLength": 120, "pattern": "^[^\\n\\r]+$"},
+        "D": {"$ref": "#/$defs/text", "maxLength": 240, "pattern": "^[^\\n\\r]+$"},
+        "E": {"$ref": "#/$defs/excelDate"},
+        "F": {"$ref": "#/$defs/excelDate"},
+        "G": {"$ref": "#/$defs/excelDate"},
+        "I": {"enum": ["-", "в работе", "выполнено", "не выполнено", "постоянно"]},
+        "J": {"type": "string", "maxLength": 700},
+        "K": {"type": "string", "pattern": "^(?:Дата не установлена|\\d{2}\\.\\d{2}\\.\\d{4})$"}
+      }
+    },
+    "operationRules": {
+      "type": "object", "required": ["op", "reason", "items"],
+      "properties": {
+        "op": {"enum": ["ADD", "UPDATE", "DELETE"]},
+        "task_id": {"$ref": "#/$defs/text"},
+        "items": {"$ref": "#/$defs/refs"},
+        "reason": {"$ref": "#/$defs/text"},
+        "merge_basis": {"$ref": "#/$defs/text"},
+        "chronology": {"$ref": "#/$defs/text"},
+        "row": {"type": "integer", "minimum": 9},
+        "values": {"$ref": "#/$defs/values"}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"items": {"minItems": 2}}},
+          "then": {"required": ["merge_basis"]}
+        },
+        {
+          "if": {"properties": {"op": {"const": "ADD"}}},
+          "then": {
+            "required": ["values"], "not": {"required": ["row"]},
+            "properties": {
+              "values": {"required": ["C", "D", "I"]},
+              "task_id": {"type": "string", "pattern": "^MP-[a-f0-9]{12}-(?!000)\\d{3}$"}
+            }
+          },
+          "else": {"required": ["row", "chronology"]}
+        },
+        {
+          "if": {"properties": {"op": {"const": "DELETE"}}},
+          "then": {"properties": {"values": {"maxProperties": 0}}},
+          "else": {"required": ["values"], "properties": {"values": {"minProperties": 1}}}
+        }
+      ]
+    },
+    "candidate": {
+      "$ref": "#/$defs/operationRules",
+      "properties": {
+        "field_evidence": {
+          "$ref": "evidence.schema.json#/$defs/fieldInput",
+          "description": "Укажите явно при нескольких цитатах. Состав ключей и покрытие доказательств сверяются с пунктами и ограничениями."
+        }
+      },
+      "unevaluatedProperties": false
+    },
+    "draft": {
+      "type": "object",
+      "required": ["agent", "summary", "source_sha256", "workbook_sha256", "items", "constraints", "coverage", "context", "exceptions", "operations"],
+      "additionalProperties": false,
+      "properties": {
+        "agent": {"$ref": "#/$defs/text"},
+        "summary": {"$ref": "#/$defs/text"},
+        "source_sha256": {"$ref": "#/$defs/sha"},
+        "workbook_sha256": {"$ref": "#/$defs/sha"},
+        "items": {"type": "array", "items": {"$ref": "#/$defs/item"}},
+        "constraints": {"type": "array", "items": {"$ref": "#/$defs/constraint"}},
+        "coverage": {"type": "array", "items": {"$ref": "#/$defs/coverage"}},
+        "context": {"type": "array", "items": {"$ref": "#/$defs/context"}},
+        "exceptions": {"type": "array", "items": {"$ref": "#/$defs/exception"}},
+        "operations": {"type": "array", "items": {"$ref": "#/$defs/candidate"}}
+      }
+    },
+    "finding": {
+      "type": "object", "required": ["id", "item_ids", "finding", "proposal", "evidence"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "item_ids": {"$ref": "#/$defs/ids"},
+        "finding": {"$ref": "#/$defs/text"},
+        "proposal": {"$ref": "#/$defs/text"},
+        "evidence": {"$ref": "#/$defs/citations"}
+      }
+    },
+    "baseReport": {
+      "type": "object", "required": ["agent", "version", "checked", "conclusion", "findings"],
+      "properties": {
+        "agent": {"$ref": "#/$defs/text"},
+        "version": {"$ref": "#/$defs/sha"},
+        "checked": {"type": "array", "uniqueItems": true},
+        "conclusion": {"$ref": "#/$defs/text"},
+        "findings": {"type": "array", "items": {"$ref": "#/$defs/finding"}}
+      }
+    },
+    "completeness": {
+      "$ref": "#/$defs/baseReport",
+      "required": ["independent_sha256", "matches"],
+      "properties": {
+        "checked": {"items": {"type": "integer", "minimum": 1}},
+        "independent_sha256": {"$ref": "#/$defs/sha"},
+        "matches": {"type": "object", "propertyNames": {"$ref": "#/$defs/id"}, "additionalProperties": {"$ref": "#/$defs/refs"}}
+      },
+      "unevaluatedProperties": false
+    },
+    "grounding": {
+      "$ref": "#/$defs/baseReport",
+      "properties": {"checked": {"$ref": "#/$defs/ids"}},
+      "unevaluatedProperties": false
+    },
+    "matching": {
+      "$ref": "#/$defs/baseReport",
+      "required": ["book_sha256", "rows", "chronology"],
+      "properties": {
+        "checked": {"$ref": "#/$defs/ids"},
+        "book_sha256": {"$ref": "#/$defs/sha"},
+        "rows": {"type": "array", "uniqueItems": true, "items": {"type": "integer", "minimum": 1}},
+        "chronology": {"$ref": "#/$defs/text"}
+      },
+      "unevaluatedProperties": false
+    },
+    "report": {"oneOf": [{"$ref": "#/$defs/completeness"}, {"$ref": "#/$defs/grounding"}, {"$ref": "#/$defs/matching"}]},
+    "resolution": {
+      "type": "object", "required": ["finding_id", "decision", "reason", "affected_items"],
+      "properties": {
+        "finding_id": {"$ref": "#/$defs/id"},
+        "decision": {"enum": ["ACCEPT", "REJECT", "EXCEPTION"]},
+        "reason": {"$ref": "#/$defs/text"},
+        "affected_items": {"$ref": "#/$defs/ids"}
+      },
+      "if": {"properties": {"decision": {"enum": ["ACCEPT", "EXCEPTION"]}}},
+      "then": {"properties": {"affected_items": {"minItems": 1}}}
+    },
+    "proof": {
+      "type": "object", "required": ["paragraph", "clips"],
+      "description": "При нескольких цитатах укажите quote и fields в каждой записи. Для части реплики обязательны interval, basis, quote и fields. По умолчанию слушается вся реплика.",
+      "properties": {
+        "paragraph": {"type": "integer", "minimum": 1},
+        "quote": {"$ref": "#/$defs/text"},
+        "fields": {"$ref": "evidence.schema.json#/$defs/fields"},
+        "interval": {
+          "type": "array", "minItems": 2, "maxItems": 2,
+          "items": {"type": "integer", "minimum": 0}
+        },
+        "basis": {"$ref": "#/$defs/text"},
+        "clips": {
+          "type": "array", "minItems": 1, "uniqueItems": true,
+          "items": {"type": "string", "pattern": "\\.wav$"}
+        }
+      }
+    },
+    "critical": {
+      "type": "object", "required": ["task_id", "agent", "fields", "confirmed", "conclusion", "proofs"],
+      "properties": {
+        "task_id": {"$ref": "#/$defs/text"},
+        "agent": {"$ref": "#/$defs/text"},
+        "fields": {"$ref": "evidence.schema.json#/$defs/fields"},
+        "confirmed": {"const": true},
+        "conclusion": {"$ref": "#/$defs/text"},
+        "proofs": {
+          "type": "array", "minItems": 1, "items": {"$ref": "#/$defs/proof"},
+          "if": {"minItems": 2},
+          "then": {"items": {"required": ["quote", "fields"]}}
+        }
+      }
+    },
+    "decide": {
+      "type": "object", "required": ["version", "adjudication"], "additionalProperties": false,
+      "properties": {
+        "version": {"$ref": "#/$defs/sha"},
+        "adjudication": {"type": "array", "items": {"$ref": "#/$defs/resolution"}},
+        "corrected": {"$ref": "#/$defs/draft"},
+        "recheck": {"type": "object", "propertyNames": {"$ref": "#/$defs/id"}, "additionalProperties": {"$ref": "#/$defs/text"}},
+        "critical_fields": {"type": "array", "items": {"$ref": "#/$defs/critical"}}
+      },
+      "if": {"properties": {"adjudication": {"contains": {"properties": {"decision": {"const": "ACCEPT"}}}}}},
+      "then": {"required": ["corrected", "recheck"]}
+    }
+  }
+}
