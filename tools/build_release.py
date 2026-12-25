@@ -27,9 +27,9 @@ CONTENTS = (
         "audio-manifest", "comparison", "decisions", "evidence", "history", "listening-pass", "meeting",
         "project", "review", "settings", "speaker", "supplement", "transcript")),
     *("tests/test_" + name + ".py" for name in (
-        "audio_tools", "cli", "end_to_end", "history_extended", "history_index", "input_selection",
-        "listening", "listening_extended", "project_flow", "protocol_history", "review", "review_extended",
-        "transitions", "workbook_safety"))
+        "audio_tools", "chronology_unknown", "cli", "end_to_end", "history_extended", "history_index", "input_selection",
+        "listening", "listening_extended", "project_flow", "protocol_history", "review", "review_completeness_strict", "review_extended",
+        "selection_read_errors", "source_export_safety", "transitions", "workbook_safety"))
 )
 
 

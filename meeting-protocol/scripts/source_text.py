@@ -1,7 +1,7 @@
 """Lossless source snapshots and paragraph provenance for supplied transcripts."""
 import re
 import xml.etree.ElementTree as ET
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZipFile
 
 import protocol_history as ph
 from mp_io import TEXT, put, require, moment, sha256, filled
@@ -10,6 +10,7 @@ STAMP = r"(?:\d{1,3}:)?[0-5]?\d:[0-5]\d(?:[.,]\d{1,3})?"
 CUE = re.compile(rf"(?m)^\s*({STAMP})\s*-->\s*({STAMP})[^\n]*\n")
 LEAD = re.compile(rf"^\s*[\[(]?({STAMP})(?:\s*(?:-|–|—|-->)\s*({STAMP}))?[\])]?\s*")
 SPEAKER = re.compile(r"^\s*([А-Яа-яЁёA-Za-z][\w .()\-]{0,60}):\s+")
+VTT_VOICE = re.compile(r"<v(?:\.[^\s.>]+)*[ \t]+([^>\n]+)>", re.I)
 UNCLEAR = re.compile(r"\[(?:неразборчиво|не слышно|одновременная речь|помехи)[^\]]*\]", re.I)
 
 
@@ -27,8 +28,11 @@ def paragraphs(data):
 
 def read_docx(path):
     ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
-    with ZipFile(path) as archive:
-        xml = ET.fromstring(archive.read("word/document.xml"))
+    try:
+        with ZipFile(path) as archive:
+            xml = ET.fromstring(archive.read("word/document.xml"))
+    except (BadZipFile, ET.ParseError, KeyError) as exc:
+        raise ValueError(f"Некорректный DOCX: {exc}") from exc
     lines = []
     for i, p in enumerate(xml.iter(ns + "p"), 1):
         content = "".join(el.text or "" if el.tag == ns + "t" else
@@ -78,9 +82,15 @@ def canonical_export(path):
     for n, ((_, origin), body) in enumerate(zip(blocks, paragraphs(data), strict=True), 1):
         stamp = LEAD.match(body)
         start, end = (map(milliseconds, stamp.groups()) if stamp else (None, None))
-        speaker = SPEAKER.match(body[stamp.end():] if stamp else body)
+        require(start is None or end is None or start < end, "Некорректный интервал времени в тексте")
+        speaker_match = SPEAKER.match(body[stamp.end():] if stamp else body)
+        speaker = speaker_match.group(1).strip() if speaker_match else None
+        if suffix == ".vtt":
+            voices = {m.group(1).strip() for m in VTT_VOICE.finditer(body)}
+            if voices:
+                speaker = next(iter(voices)) if len(voices) == 1 and all(voices) else None
         entries.append({"paragraph": n, "text": body, "start_ms": origin.get("start_ms", start),
-                        "end_ms": origin.get("end_ms", end), "speaker": speaker.group(1).strip() if speaker else None,
+                        "end_ms": origin.get("end_ms", end), "speaker": speaker,
                         "speaker_status": "reported" if speaker else "unknown",
                         "speaker_basis": "Метка в исходном экспорте" if speaker else None,
                         "origin": origin, "source_sha256": original_sha, "unclear": bool(UNCLEAR.search(body))})

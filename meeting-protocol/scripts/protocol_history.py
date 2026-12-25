@@ -1183,8 +1183,7 @@ def _date_owner(row, number, task, field, basis, runs):
 def _check_chronology(data, plan, runs=()):
     revised_date = (plan.get("corrects_run") and "previous_meeting_date" in plan
                     and plan["previous_meeting_date"] != plan.get("meeting_date"))
-    if not plan.get("meeting_date") and not plan.get("corrects_run"):
-        return
+    # An unknown meeting date cannot establish priority over a known workbook date.
     meeting = date.fromisoformat(plan["meeting_date"]) if plan.get("meeting_date") else None
     old_date = date.fromisoformat(plan["previous_meeting_date"]) if plan.get("previous_meeting_date") else None
     rows = read_rows(data)

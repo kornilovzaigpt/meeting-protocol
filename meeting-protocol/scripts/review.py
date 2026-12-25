@@ -94,6 +94,16 @@ def _intersects(rows, left, right):
     return False
 
 
+def _quote_positions(rows, evidence):
+    """Return unique source-character positions containing letters/digits."""
+    text = rows[evidence["paragraph"] - 1]["text"]
+    try:
+        start, end = source_text.unique_span(text, evidence["quote"])
+    except ValueError:
+        return set()
+    return {i for i in range(start, end) if text[i].isalnum()}
+
+
 def _combined(records):
     return list({_quote_key(e): e for record in records for e in record["evidence"]}.values())
 
@@ -454,15 +464,32 @@ def _report(case, role, doc, rows, info, bundle):
         for key, refs in doc["matches"].items():
             _refs(refs, "Независимая находка без сопоставления или замечания", allowed=targets.keys())
             clues = _citations(rows, extracted[key]["evidence"])
-            missing = set(range(len(clues)))
+            positions = [_quote_positions(rows, clue) for clue in clues]
+            covered = [set() for _ in clues]
+            flagged = set()
             for ref in refs:
-                # If only a different occurrence is cited, the missing occurrence
-                # is itself a concrete finding. Do not silently drop it.
+                # A finding flags a problem; partial overlap may localise it.
+                # Positive matches must collectively cover the independent quote,
+                # not just share a name or other isolated phrase.
                 cited = _citations(rows, targets[ref]["evidence"])
-                shared = {i for i, clue in enumerate(clues) if any(_intersects(rows, clue, e) for e in cited)}
-                require(shared, f"Находка {key} и {ref} относятся к разным цитатам")
-                missing -= shared
-            require(not missing, f"Не сопоставлены все цитаты находки {key}")
+                shared = set()
+                for i, clue in enumerate(clues):
+                    if ref in findings:
+                        if any(_intersects(rows, clue, e) for e in cited):
+                            flagged.add(i)
+                            shared.add(i)
+                    else:
+                        for e in cited:
+                            if e["paragraph"] != clue["paragraph"]:
+                                continue
+                            overlap = positions[i] & _quote_positions(rows, e)
+                            if overlap:
+                                covered[i].update(overlap)
+                                shared.add(i)
+                require(shared, f"Находка {key} и {ref}: нет достаточного совпадения цитат; оформите замечание")
+            missing = {i for i, needed in enumerate(positions)
+                       if i not in flagged and (not needed or not needed <= covered[i])}
+            require(not missing, f"Не сопоставлены все цитаты находки {key}; оформите замечание")
     if role == "matching":
         targets = {x["row"] for x in plan["operations"] if "row" in x}
         checked = _refs(doc["rows"], "Неизвестный или повторный номер строки", number=True, empty=True)
