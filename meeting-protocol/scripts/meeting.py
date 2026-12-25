@@ -1,5 +1,6 @@
 """Координатор скилла meeting-protocol. Смысловую работу выполняют GPT и независимые агенты."""
 import argparse
+from datetime import datetime
 import json
 import platform
 from pathlib import Path
@@ -73,6 +74,35 @@ def status(root, case):
     return result
 
 
+def _repair_transcript_pointer(root, case, state):
+    """Repair a lagging diagnostic pointer only for the latest verified checkpoint."""
+    pointer = local(root, META + "/state.json")
+    previous = optional(pointer)
+    if previous == state or state.get("path") != relative(root, case):
+        return
+    cases = [(path, value) for path, _, value in flow.all_cases(root)]
+    # An existing pointer must identify an exact checkpoint of another case.
+    # Do not silently overwrite an unrecognized or contradictory pointer.
+    if previous is not None and not any(path != case and value == previous for path, value in cases):
+        return
+    def timestamp(value):
+        try:
+            stamp = datetime.fromisoformat(value["updated_utc"])
+            return stamp if stamp.utcoffset() is not None else None
+        except (ValueError, KeyError, TypeError):
+            return None
+    current = timestamp(state)
+    if current is None or not any(path == case and value == state for path, value in cases):
+        return
+    # These are service checkpoint times, not dates/order of real meetings.
+    for path, value in cases:
+        if path != case:
+            stamp = timestamp(value)
+            if stamp is None or stamp >= current:
+                return
+    put(pointer, state)
+
+
 def resume(root, case):
     if (case / "transition.json").exists():
         flow.finish_transition(root, case)
@@ -100,6 +130,8 @@ def resume(root, case):
         return publication.publish_text(root, case)
     else:
         listening.verify(root, case)
+        if state["stage"] == "transcript_ready":
+            _repair_transcript_pointer(root, case, state)
     flow.registry(root, save=True)
     return status(root, case)
 

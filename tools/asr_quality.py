@@ -15,11 +15,20 @@ TIMESTAMP = r"(\d{2,}):([0-5]\d):([0-5]\d)[,.](\d{3})"
 TIMELINE = re.compile(rf"^{TIMESTAMP}\s*-->\s*{TIMESTAMP}$")
 TOKEN = re.compile(r"[^\W_]+", re.UNICODE)
 STANDARD_LABEL = re.compile(r"(?:[A-Z]|(?i:speaker_\d+|спикер[ \t]+\d+))")
-# Keep signs, decimals, percent and valid space-grouped thousands together.
-# Sentence punctuation is a boundary only outside a numeric literal.
+# Preserve signs, decimals, grouped thousands and numeric compounds in
+# critical fields only. An operator is part of the literal, not a word break.
+NUMERIC_SPACE = r"[ \t\u00a0\u202f]"
+SIGNED_NUMBER = (
+    rf"(?:[+−–—-]{NUMERIC_SPACE}*)?"
+    rf"(?:\d{{1,3}}(?:{NUMERIC_SPACE}+\d{{3}})+|\d+)(?:[,.]\d+)?"
+)
+# Date-like strings are literal tokens, not arithmetic or validated dates.
+# Put them before numbers/ranges so ISO dates keep their own punctuation.
+DATE_LITERAL = r"(?:\d{4}-\d{2}-\d{2}|\d{1,2}\.\d{1,2}\.\d{4})(?:[^\W\d_][^\W_]*)?(?![^\W_])"
 CRITICAL_TOKEN = re.compile(
-    r"(?P<number>[+−-]?(?:\d{1,3}(?:[ \u00a0\u202f]+\d{3})+|\d+)"
-    r"(?:[,.]\d+)?(?:[ \u00a0\u202f]*%)?(?:[^\W\d_][^\W_]*)?(?![^\W_]))"
+    rf"(?P<date>{DATE_LITERAL})"
+    rf"|(?P<number>{SIGNED_NUMBER}(?:{NUMERIC_SPACE}*[/:×–—-]{NUMERIC_SPACE}*{SIGNED_NUMBER})*"
+    rf"(?:{NUMERIC_SPACE}*%)?(?:[^\W\d_][^\W_]*)?(?![^\W_]))"
     r"|(?P<word>[^\W_]+)|(?P<boundary>[.!?…])"
 )
 
@@ -43,8 +52,14 @@ def critical_words(text):
         if match.lastgroup == "boundary":
             result.append(None)
         elif match.lastgroup == "number":
-            token = match.group().replace("−", "-")
-            token = re.sub(r"[ \u00a0\u202f]+", " ", token).replace(" %", "%")
+            token = re.sub(rf"{NUMERIC_SPACE}+", " ", match.group())
+            # A dash between numeric endpoints is a range separator, whereas
+            # a leading dash (also after another separator) is a sign.
+            token = re.sub(r"(?<=\d) *[-–—] *(?=[+−–—-]? *\d)", "–", token)
+            token = re.sub(r" *([/:×]) *", r"\1", token)
+            token = re.sub(r"(^|[/:×–])([+−–—-]) *",
+                           lambda m: m[1] + ("+" if m[2] == "+" else "-"), token)
+            token = token.replace(" %", "%")
             result.append(token)
         else:
             result.append(match.group())

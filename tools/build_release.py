@@ -28,10 +28,10 @@ CONTENTS = (
         "project", "review", "settings", "speaker", "supplement", "transcript")),
     *("tests/test_" + name + ".py" for name in (
         "audio_tools", "chronology_unknown", "cli", "distinct_meeting_identity", "end_to_end", "history_extended", "history_index", "input_selection",
-        "listening", "listening_extended", "managed_selection_guard", "project_flow", "protocol_history", "recovery_finalization",
+        "listening", "listening_extended", "managed_selection_guard", "new_write_logical_guard", "project_flow", "protocol_history", "recovery_finalization",
         "recovery_finalization_replay", "recovery_successor", "recovery_successor_integrity",
         "recovery_verify_integrity", "review", "review_completeness_strict", "review_extended",
-        "selection_read_errors", "source_export_safety", "source_identity", "task_match_versions", "transitions", "upgrade_version_guard", "workbook_safety"))
+        "selection_read_errors", "source_export_safety", "source_identity", "task_match_versions", "terminal_checkpoint_recovery", "transcript_checkpoint_pointer", "transitions", "upgrade_version_guard", "workbook_safety"))
 )
 
 

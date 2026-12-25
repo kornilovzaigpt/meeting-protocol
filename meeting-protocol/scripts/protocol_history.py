@@ -1278,7 +1278,9 @@ def verified_history(history):
                         external and (not ordered or origin == manifest["before_sha256"])):
                     raise ValueError(f"History basis mismatch: {path.name}")
                 if manifest.get("history_version") in SUPPORTED_HISTORY_VERSIONS:
-                    _check_meeting(manifest, ordered, True)
+                    logical = (logical_source_sha256((path / "source.txt").read_bytes())
+                               if manifest["history_version"] == 3 else None)
+                    _check_meeting(manifest, ordered, True, actual_logical=logical)
         previous_hash = sha256((path / "manifest.json").read_bytes())
         previous_name = path.name
         ordered.append((path, manifest))
@@ -1377,16 +1379,36 @@ def _check_chronology(data, plan, runs=()):
             raise ValueError(f"Later or unrelated workbook fact at {col}{op['row']}; keep it and record an exception")
 
 
-def _check_meeting(plan, runs, project):
+def _check_meeting(plan, runs, project, *, actual_logical=None):
+    """Use actual bytes for new writes/v3 reads, without reinterpreting v2 history."""
     _revision_metadata(plan, project)
     meeting_id = plan.get("meeting_id")
     source_hash = plan["source_sha256"]
     correction = plan.get("corrects_run")
     matching = []
+    # V2 could already contain separate meeting IDs with the same logical text
+    # but different exact bytes. A correction that keeps its own verified
+    # historical source is not a new event or a new collision.
+    v2_sources = {(m.get("meeting_id"), m["source_sha256"]) for _, m in runs
+                  if m.get("history_version") == 2}
+    latest_own = next(((p, m) for p, m in reversed(runs)
+                       if m.get("meeting_id") == meeting_id), None) if correction and project else None
+    keeps_v2_source = bool(actual_logical is not None and latest_own
+                           and latest_own[0].name == correction
+                           and latest_own[1]["source_sha256"] == source_hash
+                           and (meeting_id, source_hash) in v2_sources
+                           and not plan.get("event_identity"))
     for path, manifest in runs:
         same_text = _same_text(plan, manifest, path) if project else manifest["source_sha256"] == source_hash
+        if project and not same_text and actual_logical is not None:
+            same_text = actual_logical == (manifest.get("source_logical_sha256")
+                                          or logical_source_sha256((path / "source.txt").read_bytes()))
         same_event = project and meeting_id and meeting_id == manifest.get("meeting_id")
-        if project and same_text and not same_event and not _separate_events(plan, manifest):
+        known_v2_collision = (keeps_v2_source and manifest["source_sha256"] != source_hash
+                              and (manifest.get("meeting_id"), manifest["source_sha256"]) in v2_sources
+                              and not manifest.get("event_identity"))
+        if (project and same_text and not same_event and not known_v2_collision
+                and not _separate_events(plan, manifest)):
             raise ValueError("This transcript belongs to a different meeting")
         if same_event and plan.get("event_identity") != manifest.get("event_identity"):
             raise ValueError("Event identity has changed between revisions")
@@ -1533,7 +1555,8 @@ def apply_locked(workbook, transcript, plan, output, *, project=False, expected_
         raise ValueError("Workbook differs from decision basis")
     if project:
         _managed_identity(output, transcript, plan, runs)
-    _check_meeting(plan, runs, project)
+    _check_meeting(plan, runs, project,
+                   actual_logical=logical_source_sha256(source) if project else None)
     _check_ordinals(plan, runs)
     if project:
         _check_chronology(data, plan, runs)
