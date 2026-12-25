@@ -1,0 +1,233 @@
+{
+  "protocol_contract": "1",
+  "source_sha256": "9033c6d946e73a93959f31e7ddd9fd9b80ddeb8a1f8f1037fe531385cb31472a",
+  "workbook_sha256": "0ffbb1e5111e661c7d28dbbd683a4ebba4e03fd46b2a99f24999781795b125fb",
+  "meeting_date": null,
+  "meeting_id": "M-000001",
+  "case_id": "M-000001",
+  "operations": [
+    {
+      "op": "ADD",
+      "items": [
+        "T1"
+      ],
+      "values": {
+        "C": "Не установлен",
+        "D": "Проверить комплектность",
+        "I": "-",
+        "J": "Срок: завтра.\nУсловия: после согласования.",
+        "K": "Дата не установлена"
+      },
+      "reason": "Уникальный результат",
+      "evidence": [
+        {
+          "paragraph": 1,
+          "quote": "Проверить комплектность завтра.",
+          "time_start": null,
+          "time_end": null,
+          "speaker": null,
+          "speaker_status": "unknown",
+          "speaker_basis": null,
+          "original": ".meeting-protocol/meetings/M-000001/01-input/sources/001/Текст.txt",
+          "original_sha256": "9033c6d946e73a93959f31e7ddd9fd9b80ddeb8a1f8f1037fe531385cb31472a",
+          "origin": {
+            "source_paragraph": 1
+          }
+        },
+        {
+          "paragraph": 2,
+          "quote": "Без согласования не начинать.",
+          "time_start": null,
+          "time_end": null,
+          "speaker": null,
+          "speaker_status": "unknown",
+          "speaker_basis": null,
+          "original": ".meeting-protocol/meetings/M-000001/01-input/sources/001/Текст.txt",
+          "original_sha256": "9033c6d946e73a93959f31e7ddd9fd9b80ddeb8a1f8f1037fe531385cb31472a",
+          "origin": {
+            "source_paragraph": 2
+          }
+        }
+      ],
+      "constraints": [
+        "L1"
+      ],
+      "task_id": "MP-9033c6d946e7-001",
+      "field_evidence": {
+        "C": [
+          {
+            "paragraph": 1,
+            "quote": "Проверить комплектность завтра.",
+            "time_start": null,
+            "time_end": null,
+            "speaker": null,
+            "speaker_status": "unknown",
+            "speaker_basis": null,
+            "original": ".meeting-protocol/meetings/M-000001/01-input/sources/001/Текст.txt",
+            "original_sha256": "9033c6d946e73a93959f31e7ddd9fd9b80ddeb8a1f8f1037fe531385cb31472a",
+            "origin": {
+              "source_paragraph": 1
+            }
+          }
+        ],
+        "D": [
+          {
+            "paragraph": 1,
+            "quote": "Проверить комплектность завтра.",
+            "time_start": null,
+            "time_end": null,
+            "speaker": null,
+            "speaker_status": "unknown",
+            "speaker_basis": null,
+            "original": ".meeting-protocol/meetings/M-000001/01-input/sources/001/Текст.txt",
+            "original_sha256": "9033c6d946e73a93959f31e7ddd9fd9b80ddeb8a1f8f1037fe531385cb31472a",
+            "origin": {
+              "source_paragraph": 1
+            }
+          }
+        ],
+        "I": [
+          {
+            "paragraph": 1,
+            "quote": "Проверить комплектность завтра.",
+            "time_start": null,
+            "time_end": null,
+            "speaker": null,
+            "speaker_status": "unknown",
+            "speaker_basis": null,
+            "original": ".meeting-protocol/meetings/M-000001/01-input/sources/001/Текст.txt",
+            "original_sha256": "9033c6d946e73a93959f31e7ddd9fd9b80ddeb8a1f8f1037fe531385cb31472a",
+            "origin": {
+              "source_paragraph": 1
+            }
+          }
+        ],
+        "J": [
+          {
+            "paragraph": 1,
+            "quote": "Проверить комплектность завтра.",
+            "time_start": null,
+            "time_end": null,
+            "speaker": null,
+            "speaker_status": "unknown",
+            "speaker_basis": null,
+            "original": ".meeting-protocol/meetings/M-000001/01-input/sources/001/Текст.txt",
+            "original_sha256": "9033c6d946e73a93959f31e7ddd9fd9b80ddeb8a1f8f1037fe531385cb31472a",
+            "origin": {
+              "source_paragraph": 1
+            }
+          },
+          {
+            "paragraph": 2,
+            "quote": "Без согласования не начинать.",
+            "time_start": null,
+            "time_end": null,
+            "speaker": null,
+            "speaker_status": "unknown",
+            "speaker_basis": null,
+            "original": ".meeting-protocol/meetings/M-000001/01-input/sources/001/Текст.txt",
+            "original_sha256": "9033c6d946e73a93959f31e7ddd9fd9b80ddeb8a1f8f1037fe531385cb31472a",
+            "origin": {
+              "source_paragraph": 2
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "dispositions": [
+    {
+      "item": "T1",
+      "result": "APPLIED",
+      "operation": "ADD",
+      "task_id": "MP-9033c6d946e7-001"
+    }
+  ],
+  "context": [],
+  "exceptions": [],
+  "constraints": [
+    {
+      "id": "L1",
+      "kind": "запрет",
+      "linked_items": [
+        "T1"
+      ],
+      "text": "Без согласования не начинать.",
+      "evidence": [
+        {
+          "paragraph": 2,
+          "quote": "Без согласования не начинать.",
+          "time_start": null,
+          "time_end": null,
+          "speaker": null,
+          "speaker_status": "unknown",
+          "speaker_basis": null,
+          "original": ".meeting-protocol/meetings/M-000001/01-input/sources/001/Текст.txt",
+          "original_sha256": "9033c6d946e73a93959f31e7ddd9fd9b80ddeb8a1f8f1037fe531385cb31472a",
+          "origin": {
+            "source_paragraph": 2
+          }
+        }
+      ]
+    }
+  ],
+  "summary": "Проверка при согласовании.",
+  "items": [
+    {
+      "id": "T1",
+      "title": "Проверить комплектность",
+      "kind": "поручение",
+      "owner": null,
+      "owner_basis": "Не назван",
+      "due_raw": "завтра",
+      "state": null,
+      "conditions": [
+        "После согласования"
+      ],
+      "evidence": [
+        {
+          "paragraph": 1,
+          "quote": "Проверить комплектность завтра.",
+          "time_start": null,
+          "time_end": null,
+          "speaker": null,
+          "speaker_status": "unknown",
+          "speaker_basis": null,
+          "original": ".meeting-protocol/meetings/M-000001/01-input/sources/001/Текст.txt",
+          "original_sha256": "9033c6d946e73a93959f31e7ddd9fd9b80ddeb8a1f8f1037fe531385cb31472a",
+          "origin": {
+            "source_paragraph": 1
+          }
+        }
+      ]
+    }
+  ],
+  "date_basis": null,
+  "event_identity": {
+    "meeting_id": "M-000001",
+    "set_sha256": "938e8f45bd097540a287dccbafc20ce30d3773963d20e27998bebf2e218ea1a0",
+    "raw_sha256": [
+      "9033c6d946e73a93959f31e7ddd9fd9b80ddeb8a1f8f1037fe531385cb31472a"
+    ],
+    "date": null,
+    "date_basis": null,
+    "separate_event_basis": null,
+    "separate_from": []
+  },
+  "source_logical_sha256": "9033c6d946e73a93959f31e7ddd9fd9b80ddeb8a1f8f1037fe531385cb31472a",
+  "task_match_version": 2,
+  "verification": {
+    "review_version": "b383d19087af8e80c95c000f8030e2b4503c49d43172cbbef02e191ac898c47d",
+    "reviews": {
+      "completeness": "49ae59242ac1584dcbf3120a5a8ecd741ee7c37d3ded23d65a2417f961c8962c",
+      "grounding": "87c7a35722f47e1b7e1917ff9aa5dc2ad30edd58e99cb24689d6da2b4b53c3d4",
+      "matching": "d210b0d38b9807fcd2c679ea2d7bef87bdcfa593fe254e800c7a74a2a95f5d7e"
+    },
+    "audio": "733dc4d3d77548cb58086b841d68f1d898fffdec600ba8ba5e650dc45d8b966e",
+    "field_evidence": 1,
+    "critical": "9a6a33e2fd3ea7c1276db0ad20b67d53ce2ec7e9af6370a624d8f0b959a663fc",
+    "independent": "a962572df7478476679d98323c78796b9a926409134c6fede69a9def30b36552",
+    "adjudication": "62478d295aeead351a3caadfb142c2cd98a0cdd75dc028225ad9db255ac336ad",
+    "source_map": "00ff301d05db2f4b995570b4ebf7f6d1df630960a63574f273076aef96216799"
+  }
+}
