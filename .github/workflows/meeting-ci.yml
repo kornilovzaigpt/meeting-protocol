@@ -58,11 +58,14 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue) -or
-              -not (Get-Command ffprobe -ErrorAction SilentlyContinue)) {
-            choco install ffmpeg --version=9.1.0 --yes --no-progress --require-checksums --source=https://community.chocolatey.org/api/v2/
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
+          # FFmpeg 9.1 has an upstream MP3 gapless-delay regression (b0b86104e1).
+          # Use a known pre-regression release and keep strict PCM checks.
+          choco install ffmpeg --version=9.0.2 --allow-downgrade --yes --no-progress --require-checksums --source=https://community.chocolatey.org/api/v2/
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $ffmpeg = Get-Command ffmpeg -ErrorAction Stop
+          $version = & $ffmpeg.Source -version | Select-Object -First 1
+          if ($version -notmatch 'ffmpeg version 9\.0\.2(?:\s|-|$)') { throw "Unexpected FFmpeg build: $version" }
+          "MEETING_FFMPEG=$($ffmpeg.Source)" >> $env:GITHUB_ENV
 
       - name: Check media tools
         shell: python
