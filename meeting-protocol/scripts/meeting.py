@@ -240,6 +240,8 @@ def add_arguments():
         if name == "agenda":
             cmd.add_argument("--near-days", type=int, default=7)
             cmd.add_argument("--stale-meetings", type=int, default=3)
+        else:
+            cmd.add_argument("--owner", help="Точное известное значение поля C; черновик только этой группы")
     return parser
 
 
