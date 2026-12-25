@@ -1,0 +1,158 @@
+name: Meeting protocol CI
+
+on:
+  push:
+    branches:
+      - main
+      - dot/protocol-improvements
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: meeting-protocol-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONUTF8: '1'
+  PYTHONDONTWRITEBYTECODE: '1'
+
+jobs:
+  test:
+    name: ${{ matrix.os }} / Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            python: '3.11'
+          - os: windows-2025
+            python: '3.12'
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Ensure FFmpeg (Ubuntu)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+
+      - name: Ensure FFmpeg (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue) -or
+              -not (Get-Command ffprobe -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg --version=9.1.0 --yes --no-progress --require-checksums --source=https://community.chocolatey.org/api/v2/
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Check media tools
+        shell: python
+        run: |
+          import subprocess
+          subprocess.run(["ffmpeg", "-version"], check=True)
+          subprocess.run(["ffprobe", "-version"], check=True)
+          encoders = subprocess.check_output(["ffmpeg", "-hide_banner", "-encoders"], text=True)
+          if "libmp3lame" not in encoders:
+              raise SystemExit("FFmpeg must provide libmp3lame")
+
+      - name: Install schema test validator (test-only)
+        run: python -m pip install jsonschema==4.26.0
+
+      - name: Core tests
+        env:
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
+          TMPDIR: ${{ runner.temp }}
+        run: python -B -X utf8 -m unittest discover -s meeting-protocol/tests -v
+
+      - name: Offline quality tools tests
+        env:
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
+          TMPDIR: ${{ runner.temp }}
+        run: python -B -X utf8 -m unittest discover -s tools/tests -v
+
+      - name: Validate source distribution
+        run: python -B -X utf8 install.py --check-only
+
+      - name: Reproducible package and isolated installer validation
+        shell: python
+        run: |
+          import hashlib
+          import os
+          from pathlib import Path, PurePosixPath
+          import subprocess
+          import sys
+          import tempfile
+          import zipfile
+
+          repo = Path.cwd()
+          def sha(data):
+              return hashlib.sha256(data).hexdigest()
+
+          def invoke(script, *args):
+              subprocess.run([sys.executable, "-B", "-X", "utf8", str(script), *map(str, args)], check=True)
+
+          with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as temp:
+              root = Path(temp)
+              archives = []
+              for name in ("first", "second"):
+                  directory = root / name
+                  invoke(repo / "tools/build_release.py", "--output", directory)
+                  files = list(directory.glob("meeting-protocol-*.zip"))
+                  assert len(files) == 1, "Expected exactly one package"
+                  archive = files[0]
+                  digest = sha(archive.read_bytes())
+                  assert archive.with_suffix(".zip.sha256").read_text(encoding="ascii").strip() == digest + "  " + archive.name
+                  archives.append(archive)
+              assert archives[0].read_bytes() == archives[1].read_bytes(), "Package is not reproducible"
+
+              unpack = root / "unpacked"
+              with zipfile.ZipFile(archives[0]) as package:
+                  names = package.namelist()
+                  assert len(names) == len(set(names)) and package.testzip() is None
+                  for name in names:
+                      path = PurePosixPath(name)
+                      assert not path.is_absolute() and ".." not in path.parts and "\\" not in name
+                      assert not name.startswith(("tools/", ".git/")) and "__pycache__" not in name
+                  raw_manifest = package.read("SHA256SUMS")
+                  assert raw_manifest == (repo / "SHA256SUMS").read_bytes()
+                  entries = {}
+                  for line in raw_manifest.decode("utf-8").splitlines():
+                      digest, name = line.split("  ", 1)
+                      assert name not in entries
+                      entries[name] = digest
+                  assert set(entries) == set(names) - {"SHA256SUMS"}
+                  for name, digest in entries.items():
+                      data = package.read(name)
+                      assert sha(data) == digest and data == (repo / name).read_bytes(), name
+                  package.extractall(unpack)
+
+              invoke(unpack / "install.py", "--check-only")
+              skills = root / "fake-skills"
+              invoke(unpack / "install.py", "--skills-dir", skills)
+              target = skills / "meeting-protocol"
+              prefix = "meeting-protocol/"
+              expected = {name[len(prefix):]: digest for name, digest in entries.items() if name.startswith(prefix)}
+              actual = {f.relative_to(target).as_posix(): sha(f.read_bytes()) for f in target.rglob("*") if f.is_file()}
+              assert actual == expected, "Installed file set or hashes differ"
+              print(f"Verified package and {len(actual)} installed files")
