@@ -11,6 +11,7 @@ import audio_tools
 import comparisons
 import history_index
 import listening
+import next_tools
 import project_flow as flow
 import protocol_history as ph
 import publication
@@ -20,7 +21,7 @@ import vocabulary
 from mp_io import (META, INPUT, TEXT, ITEMS, REVIEWS, DECISIONS, VERSION, local, relative, load,
                    optional, dump, require, safe_tree, sha256, check_date, filled, put, event, checkpoint)
 
-READ_ONLY = {"doctor", "inspect", "status", "verify", "search", "probe"}
+READ_ONLY = {"doctor", "inspect", "status", "verify", "search", "probe", "agenda", "assignments"}
 
 
 def doctor(root):
@@ -232,6 +233,13 @@ def add_arguments():
     for name in ("task-id", "field", "kind", "query", "since", "until", "overdue-on", "meeting-id", "run"):
         search.add_argument("--" + name)
     sub.add_parser("analytics").add_argument("--as-of", required=True)
+    for name in ("agenda", "assignments"):
+        cmd = sub.add_parser(name)
+        cmd.add_argument("--as-of", required=True)
+        cmd.add_argument("--format", choices=("json", "markdown"), default="json")
+        if name == "agenda":
+            cmd.add_argument("--near-days", type=int, default=7)
+            cmd.add_argument("--stale-meetings", type=int, default=3)
     return parser
 
 
@@ -248,6 +256,11 @@ def execute(root, args):
         return flow.initialize(root)
     if action == "start":
         return flow.start(root, manual_guard=True, **kwargs)
+    if action in {"agenda", "assignments"}:
+        output = kwargs.pop("format")
+        agenda = action == "agenda"
+        result = next_tools.project(root, agenda=agenda, **kwargs)
+        return next_tools.markdown(result, agenda) if output == "markdown" else result
     if action == "search":
         return history_index.search(root, **kwargs)
     if action == "verify":
@@ -354,7 +367,7 @@ def main():
                 if args["action"] == "resume":
                     publication.recover_create_only_link(root, find_case(root, args.get("case")))
                 result = execute(root, args)
-        print(dump(result).decode("utf-8"), end="")
+        print(result if isinstance(result, str) else dump(result).decode("utf-8"), end="")
     except (OSError, ValueError, KeyError, TypeError, IndexError, RuntimeError, zipfile.BadZipFile) as exc:
         error = {"command": args["action"], "type": type(exc).__name__, "error": str(exc)}
         if isinstance(exc, PermissionError):
