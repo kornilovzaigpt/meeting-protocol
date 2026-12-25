@@ -364,6 +364,9 @@ def _compile(root, case, info, rows, draft):
     require(positions == sorted(positions), "Расположите новые поручения в порядке появления в речи")
     require(set(items) == set(assigned), f"Нет решений для {sorted(set(items) - set(assigned))}")
     plan["dispositions"] = [assigned[k] for k in items]
+    if ph.manual_guard_version(info):
+        plan["manual_guard_version"] = ph.manual_guard_version(info)
+        plan["manual_conflicts"] = history_index.manual_conflicts(root, data, plan)
     ph.validate_plan(plan, (case / TEXT / "transcript.txt").read_bytes(), project=True)
     ph._check_chronology(data, plan, runs)
     return plan, coverage_md
@@ -437,7 +440,33 @@ def prepare(root, case, draft):
         checkpoint(root, case, "review", version=version, review_inputs_sha256=_review_inputs(case),
                    independent_sha256=digest(blind), reports={})
     return {"version": version, "items": len(plan["items"]), "paragraphs": len(rows),
-            "operations": len(plan["operations"]), "independent_sha256": digest(blind)}
+            "operations": len(plan["operations"]), "independent_sha256": digest(blind),
+            **({"manual_conflicts": plan["manual_conflicts"]} if ph.manual_guard_version(plan) else {})}
+
+
+def _manual_acknowledgements(plan, report, *, final=False):
+    """A matching reviewer must identify the exact proposed replacement and proof."""
+    acknowledgements = report.get("manual_conflicts", {})
+    require(isinstance(acknowledgements, dict), "Ручные правки: неверные подтверждения")
+    if not ph.manual_guard_version(plan):
+        require(not acknowledgements, "Ручные правки: защита не активирована")
+        return
+    conflicts = {c["id"]: c for c in plan["manual_conflicts"]}
+    if not final:
+        require(set(acknowledgements) <= set(conflicts), "Ручные правки: неизвестный конфликт")
+    for key in conflicts:
+        conflict = conflicts[key]
+        ack = acknowledgements.get(key)
+        if ack is not None:
+            require(isinstance(ack, dict) and set(ack) == {"decision", "basis", "conflict"}
+                    and ack["decision"] in {"allow", "exception"} and filled(ack["basis"])
+                    and ack["conflict"] == conflict
+                    and conflict["id"] == "manual-" + digest({k: v for k, v in conflict.items() if k != "id"}),
+                    "Ручные правки: подтверждение не совпадает с конфликтом")
+        if final:
+            require(conflict["match"] != "unresolved" and ack is not None and ack["decision"] == "allow"
+                    and filled(conflict["chronology"]) and conflict["field_evidence"],
+                    "Ручные правки: нужна независимая проверка конкретного изменения или исключение")
 
 
 def _report(case, role, doc, rows, info, bundle):
@@ -503,6 +532,9 @@ def _report(case, role, doc, rows, info, bundle):
         require(targets <= checked <= available and doc.get("book_sha256") == info["workbook_sha256"],
                 "Проверьте каждую изменяемую строку по текущей книге")
         require(filled(doc.get("chronology")), "Отдельно проверьте хронологию фактов в книге")
+        _manual_acknowledgements(plan, doc)
+    elif "manual_conflicts" in doc:
+        raise ValueError("Ручные правки подтверждает только независимая проверка строк")
     return findings
 
 
@@ -703,6 +735,7 @@ def decide(root, case, doc):
     require(final["agent"] == bundle["draft"]["agent"], "Нельзя менять автора по ходу проверки")
     plan, coverage = _compile(root, case, info, rows, final)
     _adjudicate(doc, findings, before, plan, rows)
+    _manual_acknowledgements(plan, load(case / REVIEWS / "review-matching.json"), final=True)
     if before["items"] == plan["items"] and before["constraints"] == plan["constraints"]:
         require(final["coverage"] == bundle["draft"]["coverage"], "Покрытие изменено без изменения извлечения")
     critical = _critical(root, case, info, plan, doc.get("critical_fields", []), rows)
@@ -748,6 +781,8 @@ def verified_plan(root, case):
     info = load(case / "manifest.json")
     require(ph.task_match_version(plan) == ph.task_match_version(info),
             "Версия сопоставления поручений отличается от основания")
+    require(ph.manual_guard_version(plan) == ph.manual_guard_version(info),
+            "Версия защиты ручных правок отличается от основания")
     identity = flow.event_identity(root, case, info)
     require(("event_identity" in plan) == (identity is not None)
             and (identity is None or (plan["event_identity"] == identity and
@@ -769,6 +804,11 @@ def verified_plan(root, case):
                                                    for r in ROLES)
             and load(case / VALIDATION / "audio-validation.json") == quality,
             "Изменились итоги покрытия, проверок или контроля звука")
+    if ph.manual_guard_version(plan):
+        basis = local(root, info["workbook_copy"]).read_bytes()
+        require(history_index.manual_conflicts(root, basis, plan) == plan["manual_conflicts"],
+                "Ручные правки: изменился список конфликтов")
+        _manual_acknowledgements(plan, load(case / REVIEWS / "review-matching.json"), final=True)
     rows = _entries(case, info)
     result = _critical(root, case, info, plan, doc.get("critical_fields", []), rows,
                        archived=state["stage"] == "published")

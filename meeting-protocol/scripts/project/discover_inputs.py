@@ -35,8 +35,11 @@ def derived_hashes(root):
             info = path.lstat()
         except FileNotFoundError:
             return set()
-        if is_link(info):
-            raise ValueError(f"Ссылка в пути реестра: {path}")
+        if (is_link(info) or not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode))
+                or (stat.S_ISREG(info.st_mode) and info.st_nlink > 1)):
+            raise ValueError(f"Небезопасный путь реестра: {path}")
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError(f"Ожидался файл реестра: {path}")
     data = json.loads(path.read_text(encoding="utf-8-sig"))
     if not isinstance(data, list) or not all(
         isinstance(h, str) and re.fullmatch(r"[a-fA-F0-9]{64}", h) for h in data
@@ -66,6 +69,9 @@ def candidates(folder, *, in_inbox=False):
 
 
 def sha256(path):
+    info = path.lstat()
+    if is_link(info) or not stat.S_ISREG(info.st_mode):
+        raise ValueError(f"Ожидался обычный файл для чтения: {path}")
     digest = hashlib.sha256()
     with path.open("rb") as stream:
         for block in iter(lambda: stream.read(1024 * 1024), b""):

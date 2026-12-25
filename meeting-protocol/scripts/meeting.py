@@ -247,7 +247,7 @@ def execute(root, args):
     if action == "init":
         return flow.initialize(root)
     if action == "start":
-        return flow.start(root, **kwargs)
+        return flow.start(root, manual_guard=True, **kwargs)
     if action == "search":
         return history_index.search(root, **kwargs)
     if action == "verify":
@@ -295,9 +295,9 @@ def execute(root, args):
             source = source / "parallel" / f"{args['parallel']:03}"
         return audio_tools.extract(root, source, args["start_ms"], args["end_ms"], args["variant"])
     if action == "correct":
-        return flow.correction(root, case.name, **kwargs)
+        return flow.correction(root, case.name, manual_guard=True, **kwargs)
     if action == "refresh":
-        return flow.refresh(root, case, args["workbook"])
+        return flow.refresh(root, case, args["workbook"], manual_guard=True)
     if action == "date":
         return set_day(root, case, None if args["date"] == "null" else args["date"], args["basis"])
     if action == "alias":
@@ -351,6 +351,8 @@ def main():
                 if args["action"] not in {"init", "start"}:
                     require((meta / "project.json").is_file(), "Сначала выполните start или init")
                     flow.upgrade_project_schema(root)
+                if args["action"] == "resume":
+                    publication.recover_create_only_link(root, find_case(root, args.get("case")))
                 result = execute(root, args)
         print(dump(result).decode("utf-8"), end="")
     except (OSError, ValueError, KeyError, TypeError, IndexError, RuntimeError, zipfile.BadZipFile) as exc:

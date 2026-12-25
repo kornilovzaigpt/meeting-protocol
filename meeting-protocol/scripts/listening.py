@@ -645,12 +645,12 @@ SPEAKERS = "speakers.json"
 OUTPUTS = (MAP, PLAIN, MARKDOWN, QUALITY, ISSUES, OPEN, PROOFS, COMPARISON, TOPICS, SPEAKERS)
 
 
-def markdown(case, day):
+def markdown(case, day, *, literal=False):
     """Render a date change from accepted entries, without re-running a merge."""
     folder = case / TEXT
     audio = load(case / "manifest.json")["kind"] == "audio"
     topics = load(folder / TOPICS) if audio else None
-    return render(load(folder / MAP), day, topics, audio=audio)
+    return render(load(folder / MAP), day, topics, audio=audio, literal=literal)
 
 
 def _complete(bundle, day):

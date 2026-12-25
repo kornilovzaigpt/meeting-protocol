@@ -234,7 +234,7 @@ def selection(root, *, workbook=None, sources=None, layout=None, mode="update", 
                 group["meeting_id"] = records["sources"].get(h)
                 if not group["meeting_id"]:
                     try:
-                        data, entries = source_text.canonical_export(root / path)
+                        data, entries = source_text.canonical_export(root / path, validate_order=True)
                         group["canonical_sha256"] = ph.sha256(data)
                         prior = records["logical_sources"].get(ph.logical_source_sha256(data), [])
                         if prior:
@@ -329,6 +329,8 @@ def alias(root, key, path, basis):
     h = sha256(root / path)
     record = registry(root)["sources"].get(h)
     require(not record or record == key, "Файл уже относится к другой встрече")
+    if not record and Path(path).suffix.casefold() in EXTENSIONS["transcript"]:
+        source_text.canonical_export(root / path, validate_order=True)
     dest = case / INPUT / "aliases" / h / Path(path).name
     copy_checked(root / path, dest, h)
     store = root / META / "registry/aliases.json"
@@ -384,8 +386,10 @@ def attach_book(root, case, choice, *, explicit=False):
     import history_index
     manifest = load(case / "manifest.json")
     match_version = ph.task_match_version(choice)
+    guard_version = ph.manual_guard_version(choice)
     if not (case / "transition.json").exists():
         require(match_version == ph.task_match_version(manifest), "Не совпала версия сопоставления поручений")
+        require(guard_version == ph.manual_guard_version(manifest), "Не совпала версия защиты ручных правок")
     require(choice["workbook"], "Не указана книга")
     path = local(root, choice["workbook"])
     data = path.read_bytes()
@@ -425,6 +429,10 @@ def attach_book(root, case, choice, *, explicit=False):
         manifest["task_match_version"] = match_version
     else:
         manifest.pop("task_match_version", None)
+    if guard_version:
+        manifest["manual_guard_version"] = guard_version
+    else:
+        manifest.pop("manual_guard_version", None)
     save_manifest(case, manifest)
     return manifest
 
@@ -442,11 +450,13 @@ def save_manifest(case, manifest):
 def ensure_inputs(root, case):
     info = load(case / "manifest.json")
     version = ph.task_match_version(info)
+    guard_version = ph.manual_guard_version(info)
     choice = case / INPUT / "selection.json"
     if not (case / "transition.json").exists():
         # Existing pre-version inputs intentionally use the historical matcher.
-        require(version == ph.task_match_version(load(choice) if choice.exists() else {}),
-                "Не совпала версия сопоставления поручений")
+        selected = load(choice) if choice.exists() else {}
+        require(version == ph.task_match_version(selected), "Не совпала версия сопоставления поручений")
+        require(guard_version == ph.manual_guard_version(selected), "Не совпала версия защиты ручных правок")
     require(info["project_id"] == load(root / META / "project.json")["project_id"], "Смена проекта")
     require(info["case_id"] == case.name and info["set_sha256"] == digest([s["sha256"] for s in info["sources"]]),
             "Нарушена связь с исходным набором")
@@ -507,7 +517,7 @@ def continue_update(root, case, choice, explicit, meeting_date=None):
 
 def start(root, *, mode="update", workbook=None, sources=None, layout=None, basis=None,
           meeting_date=None, date_basis=None, materials=(), order_basis=None, separate_event_basis=None,
-          separate_from=None):
+          separate_from=None, manual_guard=False):
     project = initialize(root)
     require(mode in {"update", "transcribe", "check"}, "Неизвестный режим")
     check_date(meeting_date)
@@ -524,6 +534,8 @@ def start(root, *, mode="update", workbook=None, sources=None, layout=None, basi
     requested_separation = sorted(separate_from or [])
     choice = selection(root, workbook=workbook, sources=sources, layout=layout, mode=mode,
                        separate_event_basis=separate_event_basis)
+    if mode == "update" and manual_guard:
+        choice["manual_guard_version"] = ph.MANUAL_GUARD_VERSION
     paths = choice["sources"]
     if not paths and choice["unfinished"] and not sources and not choice["continue_case"]:
         return {"action": "resume", "unfinished": choice["unfinished"]}
@@ -553,7 +565,9 @@ def start(root, *, mode="update", workbook=None, sources=None, layout=None, basi
     known = {records["sources"][h] for h in keys if h in records["sources"]}
     separate_from = requested_separation
     if texts and (not audio or layout == "check"):
-        data, entries = source_text.canonical_export(root / texts[0])
+        # Previously committed exact sources retain legacy replay semantics.
+        fresh_text = keys[paths.index(texts[0])] not in records["sources"]
+        data, entries = source_text.canonical_export(root / texts[0], validate_order=fresh_text)
         candidates = records["logical_sources"].get(ph.logical_source_sha256(data), [])
         if sha256(root / texts[0]) not in records["sources"] and candidates:
             equivalent = [owner for owner in candidates if _text_equivalent(root, owner, data, entries)]
@@ -637,6 +651,8 @@ def start(root, *, mode="update", workbook=None, sources=None, layout=None, basi
     case.parent.mkdir(exist_ok=True)
     stage = Path(tempfile.mkdtemp(dir=case.parent, prefix=".input-"))
     matcher = {"task_match_version": ph.TASK_MATCH_VERSION} if mode == "update" else {}
+    if "manual_guard_version" in choice:
+        matcher["manual_guard_version"] = choice["manual_guard_version"]
     info = {**matcher, "case_id": key, "meeting_id": key, "version": VERSION, "project_id": project["project_id"],
             "created_utc": now(), "meeting_date": meeting_date, "date_basis": date_basis,
             "order_basis": order_basis, "mode": mode, "layout": layout, "kind": "audio" if audio else "text",
@@ -658,6 +674,9 @@ def start(root, *, mode="update", workbook=None, sources=None, layout=None, basi
             sub = Path(INPUT) / group / f"{i:03d}" / Path(original).name
             h = keys[paths.index(original)] if original in paths else sha256(root / original)
             copy_checked(root / original, stage / sub, h)
+            if group in {"sources", "references"} and Path(original).suffix.casefold() in EXTENSIONS["transcript"]:
+                # Verify the exact copied bytes before committing the new case.
+                source_text.canonical_export(stage / sub, validate_order=True)
             info[group].append({"original": original, "path": relative(root, case / sub), "sha256": h})
     info["set_sha256"] = digest([s["sha256"] for s in info["sources"]])
     if parent:
@@ -746,6 +765,8 @@ def begin_transition(root, case, kind, reason, choice=None, explicit=False):
     if choice:
         selected = {k: choice[k] for k in ("workbook", "current_sha256", "last_output_sha256")}
         selected["task_match_version"] = ph.TASK_MATCH_VERSION
+        if ph.manual_guard_version(choice) or ph.manual_guard_version(info):
+            selected["manual_guard_version"] = ph.MANUAL_GUARD_VERSION
         selected["selected_sha256"] = sha256(local(root, choice["workbook"]))
         selected["explicit"] = explicit
         ph.validate_workbook_profile(local(root, choice["workbook"]).read_bytes())
@@ -776,10 +797,11 @@ def begin_transition(root, case, kind, reason, choice=None, explicit=False):
 
 def _selection_shape(selected):
     required = {"workbook", "selected_sha256", "current_sha256", "last_output_sha256", "explicit"}
-    require(isinstance(selected, dict) and required <= set(selected) <= required | {"task_match_version"}
+    require(isinstance(selected, dict) and required <= set(selected) <= required | {"task_match_version", "manual_guard_version"}
             and filled(selected["workbook"]) and type(selected["explicit"]) is bool,
             "Неверный выбор основания")
     ph.task_match_version(selected)
+    ph.manual_guard_version(selected)
     clean_id(selected["selected_sha256"], r"[0-9a-f]{64}")
     for key in ("current_sha256", "last_output_sha256"):
         if selected[key] is not None:
@@ -887,7 +909,7 @@ def _validate_transition_inputs(root, case, archive, transition):
     # attach_book may have partially completed, but it never changes the source identity.
     old = load(local(archive, "manifest.json"))
     basis_fields = {"workbook", "workbook_sha256", "workbook_copy", "workbook_reason",
-                    "expected_current_sha256", "previous_output_sha256", "external_basis", "mode", "task_match_version"}
+                    "expected_current_sha256", "previous_output_sha256", "external_basis", "mode", "task_match_version", "manual_guard_version"}
     require({k: v for k, v in info.items() if k not in basis_fields} ==
             {k: v for k, v in old.items() if k not in basis_fields},
             "Изменились исходные материалы во время перехода")
@@ -954,7 +976,7 @@ def verify_previous(case, archive, *, completed=True):
         require(sha256(local(archive, name)) == h, "Изменена предыдущая версия материалов " + name)
 
 
-def refresh(root, case, workbook=None):
+def refresh(root, case, workbook=None, *, manual_guard=False):
     """Rebase on a changed customer book without losing transcription or old reviews."""
     info = ensure_inputs(root, case)
     state = load(case / "processing-state.json")
@@ -963,17 +985,21 @@ def refresh(root, case, workbook=None):
             "Опубликованную встречу можно изменить только корректировкой")
     require(info["mode"] == "update" or pending_change.exists(), "Основание меняется только при обновлении книги")
     choice = selection(root, workbook=workbook)
+    if manual_guard or ph.manual_guard_version(info):
+        choice["manual_guard_version"] = ph.MANUAL_GUARD_VERSION
     require(choice.get("workbook"), "Выберите актуальную книгу")
     old = info.get("workbook_sha256")
     if pending_change.exists():
         archive, active, change, tip_hash, pointer = _active_transition(root, case)
         if (archive / "completed.json").is_file():
             finish_transition(root, case)
-            return refresh(root, case, workbook)
+            return refresh(root, case, workbook, manual_guard=manual_guard)
         require(change["selection"] and workbook, "Укажите явное новое основание либо продолжите через resume")
         _validate_transition_inputs(root, case, archive, change)
         selected = {k: choice[k] for k in ("workbook", "current_sha256", "last_output_sha256")}
         selected["task_match_version"] = ph.TASK_MATCH_VERSION
+        if (ph.manual_guard_version(choice) or ph.manual_guard_version(change["selection"])):
+            selected["manual_guard_version"] = ph.MANUAL_GUARD_VERSION
         selected.update(selected_sha256=sha256(local(root, choice["workbook"])), explicit=True)
         _validate_transition_selection(root, selected)
         if change["selection"] != selected:
@@ -998,7 +1024,7 @@ def reopen(root, case, reason):
     return begin_transition(root, case, "reopen", reason)
 
 
-def correction(root, meeting_id, reason, *, text_only=False, workbook=None):
+def correction(root, meeting_id, reason, *, text_only=False, workbook=None, manual_guard=False):
     """Fork a new case from the last evidence, and apply only its delta to today's basis."""
     import listening
     import publication
@@ -1036,7 +1062,10 @@ def correction(root, meeting_id, reason, *, text_only=False, workbook=None):
     info.update(case_id=key, parent_case=original.name, correction_reason=reason, created_utc=now(),
                 mode="update" if update else "transcribe", version=VERSION)
     matcher = {"task_match_version": ph.TASK_MATCH_VERSION} if update else {}
+    if update and (manual_guard or ph.manual_guard_version(info)):
+        matcher["manual_guard_version"] = ph.MANUAL_GUARD_VERSION
     info.pop("task_match_version", None)
+    info.pop("manual_guard_version", None)
     info.update(matcher)
     shutil.copytree(original / TEXT, stage / TEXT)
     if (original / INPUT / "reference").exists():

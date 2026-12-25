@@ -81,6 +81,27 @@
         "field_evidence": {"const": 1}
       }
     },
+    "manualConflict": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "task_id", "row", "field", "op", "before", "manual", "proposed", "match", "origin",
+                   "previous_output_sha256", "workbook_sha256", "field_evidence", "chronology"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^manual-[0-9a-f]{64}$"},
+        "task_id": {"$ref": "#/$defs/text"},
+        "row": {"type": "integer", "minimum": 9},
+        "field": {"enum": ["C", "D", "E", "F", "G", "I", "J"]},
+        "op": {"enum": ["UPDATE", "DELETE"]},
+        "before": {"type": ["string", "null"]},
+        "manual": {"type": ["string", "null"]},
+        "proposed": {"type": ["string", "null"]},
+        "match": {"enum": ["MP", "unchanged", "number_title", "title", "title_payload", "unresolved"]},
+        "origin": {"type": ["string", "null"], "pattern": "^run-[0-9a-f]{20}$"},
+        "previous_output_sha256": {"$ref": "#/$defs/sha"},
+        "workbook_sha256": {"$ref": "#/$defs/sha"},
+        "field_evidence": {"$ref": "#/$defs/expanded"},
+        "chronology": {"$ref": "#/$defs/text"}
+      }
+    },
     "plan": {
       "type": "object", "additionalProperties": false,
       "required": ["protocol_contract", "meeting_id", "case_id", "meeting_date", "date_basis", "source_sha256",
@@ -88,6 +109,8 @@
       "properties": {
         "protocol_contract": {"const": "1"},
         "task_match_version": {"type": "integer", "const": 2},
+        "manual_guard_version": {"type": "integer", "const": 1},
+        "manual_conflicts": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/manualConflict"}},
         "meeting_id": {"type": "string", "pattern": "^M-[0-9]{6,}$"},
         "case_id": {"type": "string", "pattern": "^[MC]-[0-9]{6,}$"},
         "meeting_date": {"$ref": "#/$defs/date"},
@@ -114,6 +137,8 @@
         "verification": {"$ref": "#/$defs/verification"}
       },
       "dependentRequired": {
+        "manual_guard_version": ["task_match_version", "manual_conflicts"],
+        "manual_conflicts": ["manual_guard_version"],
         "event_identity": ["source_logical_sha256"],
         "source_logical_sha256": ["event_identity"],
         "previous_source_sha256": ["corrects_run", "correction_reason"],

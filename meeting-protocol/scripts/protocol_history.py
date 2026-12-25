@@ -45,10 +45,12 @@ HASH_PATTERN = r"[0-9a-f]{64}"
 MEETING_PATTERN = r"M-[0-9]{6}"
 CORRECTION_PATTERN = r"C-[0-9]{6}"
 HISTORY_VERSION = 3
-SUPPORTED_HISTORY_VERSIONS = {2, 3}
+MANUAL_GUARD_HISTORY_VERSION = 4
+SUPPORTED_HISTORY_VERSIONS = {2, HISTORY_VERSION, MANUAL_GUARD_HISTORY_VERSION}
 TASK_MATCH_VERSION = 2
+MANUAL_GUARD_VERSION = 1
 REVISION_FIELDS = ("case_id", "previous_source_sha256", "correction_reason", "previous_meeting_date", "date_basis",
-                   "event_identity", "source_logical_sha256", "task_match_version")
+                   "event_identity", "source_logical_sha256", "task_match_version", "manual_guard_version")
 
 
 def task_match_version(metadata):
@@ -58,6 +60,15 @@ def task_match_version(metadata):
     version = metadata["task_match_version"]
     if type(version) is not int or version != TASK_MATCH_VERSION:
         raise ValueError("Unsupported task_match_version")
+    return version
+
+
+def manual_guard_version(metadata):
+    if "manual_guard_version" not in metadata:
+        return 0
+    version = metadata["manual_guard_version"]
+    if type(version) is not int or version != MANUAL_GUARD_VERSION:
+        raise ValueError("Unsupported manual_guard_version")
     return version
 
 
@@ -712,6 +723,9 @@ def _managed_identity(root, transcript, plan, runs=()):
 
 def _revision_metadata(plan, project):
     task_match_version(plan)
+    guard = manual_guard_version(plan)
+    if guard and (not project or not plan.get("case_id") or task_match_version(plan) != TASK_MATCH_VERSION):
+        raise ValueError("Manual guard requires a managed project case and pinned matcher")
     if project and (("event_identity" in plan) != ("source_logical_sha256" in plan)):
         raise ValueError("Managed event identity and logical text digest must be present together")
     if project and "event_identity" in plan:
@@ -795,6 +809,12 @@ def validate_plan(plan, source, *, project=False):
         except (KeyError, TypeError, AttributeError) as error:
             raise ValueError("Invalid protocol contract data") from error
     _revision_metadata(plan, project)
+    if manual_guard_version(plan):
+        conflicts = plan.get("manual_conflicts")
+        if not isinstance(conflicts, list) or any(not isinstance(c, dict) for c in conflicts):
+            raise ValueError("Manual guard requires a conflicts list")
+    elif "manual_conflicts" in plan:
+        raise ValueError("Manual conflicts require manual_guard_version")
     review = plan.get("verification", {})
     if project and (not isinstance(review, dict) or ("field_evidence" in review and (
             type(review["field_evidence"]) is not int or review["field_evidence"] != 1
@@ -942,6 +962,7 @@ def _write_new(path, data):
 
 @contextmanager
 def _lock_current(path, create_only):
+    _no_link(path, regular=True)
     # Windows refuses replacement of an open Excel file itself. On POSIX also
     # respect cooperating editors taking a file lock, beside the Office marker.
     if create_only or fcntl is None or not path.exists():
@@ -956,6 +977,8 @@ def _lock_current(path, create_only):
 
 
 def atomic_write(path, data, *, before_replace=None, create_only=False):
+    _no_link(path.parent)
+    _no_link(path, regular=True)
     tmp = path.with_name("." + path.name + "." + uuid.uuid4().hex)
     try:
         _write_new(tmp, data)
@@ -964,6 +987,7 @@ def atomic_write(path, data, *, before_replace=None, create_only=False):
         with _lock_current(path, create_only):
             if before_replace is not None:
                 before_replace()
+            _no_link(path, regular=True)
             if create_only:
                 # Never replace a file which appeared after an initially empty selection.
                 if os.name == "nt":
@@ -1000,11 +1024,11 @@ def journal_text(log):
 def output_lock(output):
     # Cooperative process lock lives beside output, so failed validation need not
     # create a partial output/history. No locks or writes are made to input files.
+    _no_link(output.parent)
     output.parent.mkdir(parents=True, exist_ok=True)
     name = ".protocol-" + sha256(os.path.normcase(str(output.resolve())).encode())[:16] + ".lock"
     lock = output.parent / name
-    _no_link(lock)
-    with lock.open("a+b") as stream:
+    with _checked_append(lock, "a+b") as stream:
         if fcntl is None:
             if msvcrt is None:
                 raise RuntimeError("File locking is unavailable on this platform")
@@ -1032,14 +1056,51 @@ def output_lock(output):
                 msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
 
 
-def _no_link(path):
+def _check_node(info, path, *, regular=False, allow_hardlink=False):
+    if (stat.S_ISLNK(info.st_mode)
+            or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise ValueError(f"Refusing a linked project path: {path.name}")
+    if stat.S_ISREG(info.st_mode):
+        if not allow_hardlink and info.st_nlink > 1:
+            raise ValueError(f"Refusing a multiply linked project file: {path.name}")
+    elif regular or not stat.S_ISDIR(info.st_mode):
+        raise ValueError(f"Refusing a non-regular project path: {path.name}")
+
+
+def _no_link(path, *, regular=False, allow_hardlink=False):
+    path = Path(path)
+    if PureWindowsPath(path.name).is_reserved():
+        raise ValueError(f"Refusing a reserved device path: {path.name}")
     try:
         info = path.lstat()
     except FileNotFoundError:
         return
-    if (stat.S_ISLNK(info.st_mode)
-            or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
-        raise ValueError(f"Refusing a linked project path: {path.name}")
+    _check_node(info, path, regular=regular, allow_hardlink=allow_hardlink)
+
+
+@contextmanager
+def _checked_append(path, mode, **kwargs):
+    """Check before opening and again on the descriptor before any in-place write."""
+    path = Path(path)
+    _no_link(path, regular=True)
+    flags = os.O_APPEND | os.O_CREAT | (os.O_RDWR if "+" in mode else os.O_WRONLY)
+    flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags, 0o666)
+    try:
+        opened = os.fstat(fd)
+        _check_node(opened, path, regular=True)
+        actual = path.lstat()
+        _check_node(actual, path, regular=True)
+        # Some Windows filesystems do not expose usable inode numbers.
+        if opened.st_ino and actual.st_ino and not os.path.samestat(opened, actual):
+            raise ValueError(f"Project file changed while opening: {path.name}")
+        stream = os.fdopen(fd, mode, **kwargs)
+        fd = None
+        with stream:
+            yield stream
+    finally:
+        if fd is not None:
+            os.close(fd)
 
 
 def _project_path(root, path):
@@ -1048,8 +1109,11 @@ def _project_path(root, path):
         parts = path.relative_to(root).parts
     except ValueError as exc:
         raise ValueError("Workbook and transcript must be inside this project") from exc
-    if ".." in parts or any(":" in part for part in parts):
-        raise ValueError("Parent directory traversal is not a project path")
+    win_parts = PureWindowsPath(*parts).parts
+    if (".." in parts or ".." in win_parts or any(":" in part for part in parts)
+            or any(part.endswith((" ", ".")) or PureWindowsPath(part).is_reserved()
+                   for part in win_parts)):
+        raise ValueError("Parent directory traversal or reserved device is not a project path")
     current = root
     for part in parts:
         current /= part
@@ -1095,6 +1159,9 @@ def _managed_task_match_pin(root, plan, transcript):
     if not isinstance(info, dict) or info.get("case_id") != case:
         raise ValueError("Invalid managed case manifest")
     version = task_match_version(info)
+    guard = manual_guard_version(info)
+    if guard != manual_guard_version(plan):
+        raise ValueError("Manual guard version differs from the managed case")
     if ("task_match_version" in info) != ("task_match_version" in plan) or version != task_match_version(plan):
         raise ValueError("Task matcher version differs from the managed case")
     transition = path.parent / "transition.json"
@@ -1106,7 +1173,37 @@ def _managed_task_match_pin(root, plan, transcript):
     chosen = _parse_json(selection.read_bytes()) if selection.is_file() else {}
     if not isinstance(chosen, dict) or ("task_match_version" in chosen) != ("task_match_version" in info) or task_match_version(chosen) != version:
         raise ValueError("Task matcher version differs from the selected workbook basis")
-    return version
+    if manual_guard_version(chosen) != guard:
+        raise ValueError("Manual guard version differs from the selected workbook basis")
+    return version, guard
+
+
+def _require_managed_guard_source(root, runs):
+    """New standalone writes must not bypass an activated managed project guard."""
+    import project_flow as flow
+
+    def reject_if_guarded(metadata):
+        if manual_guard_version(metadata):
+            raise ValueError("Manual guard requires a managed source case for new project writes")
+
+    for _, info in runs:
+        reject_if_guarded(info)
+    for case, info, _ in flow.all_cases(root):
+        reject_if_guarded(info)
+        pointer = flow.local(case, "transition.json")
+        if pointer.exists():
+            active = _parse_json(pointer.read_bytes())
+            reject_if_guarded(active["selection"] or {})
+            # A committed successor can precede publication of its updated
+            # pointer and manifest. Read its immutable chain, never recover or
+            # mutate the transition from the low-level write preflight.
+            version = flow.clean_id(active["version"], r"[0-9a-f]{12}")
+            archive = flow.local(case, "previous-bases/" + version)
+            if flow.local(archive, "transition.json").is_file():
+                for _, record in flow._transition_chain(case, archive):
+                    reject_if_guarded(record["selection"] or {})
+            elif any(archive.glob("successor-*.json")):
+                raise ValueError("Manual guard cannot verify the incomplete basis transition")
 
 
 def _review_files(root, plan):
@@ -1190,8 +1287,12 @@ def _validate_run(run, expected_name=None):
         raise ValueError(f"Invalid decisions in archive: {run.name}")
     if task_match_version(manifest) != task_match_version(plan):
         raise ValueError(f"Inconsistent task matcher version: {run.name}")
+    if manual_guard_version(manifest) != manual_guard_version(plan):
+        raise ValueError(f"Inconsistent manual guard version: {run.name}")
+    if bool(manual_guard_version(plan)) != (version == MANUAL_GUARD_HISTORY_VERSION):
+        raise ValueError(f"Guarded plans require their matching history version: {run.name}")
     if version == 2 and any(k in plan or k in manifest for k in (
-            "task_match_version", "event_identity", "source_logical_sha256")):
+            "task_match_version", "event_identity", "source_logical_sha256", "manual_guard_version")):
         raise ValueError(f"New matching/event metadata requires history version 3: {run.name}")
     digest = sha256(canonical(plan).encode())
     if (manifest.get("plan_sha256") != digest or (expected_name or run.name) != "run-" + digest[:20]
@@ -1279,7 +1380,7 @@ def verified_history(history):
                     raise ValueError(f"History basis mismatch: {path.name}")
                 if manifest.get("history_version") in SUPPORTED_HISTORY_VERSIONS:
                     logical = (logical_source_sha256((path / "source.txt").read_bytes())
-                               if manifest["history_version"] == 3 else None)
+                               if manifest["history_version"] >= 3 else None)
                     _check_meeting(manifest, ordered, True, actual_logical=logical)
         previous_hash = sha256((path / "manifest.json").read_bytes())
         previous_name = path.name
@@ -1442,7 +1543,7 @@ def _check_unlocked(path):
 
 
 def _read_current(path):
-    _no_link(path)
+    _no_link(path, regular=True)
     try:
         return path.read_bytes()
     except FileNotFoundError:
@@ -1465,6 +1566,8 @@ def apply_run(workbook, transcript, plan, output, *, project=False, expected_cur
             raise ValueError("Нет сохранённой обработки с указанными данными: plan does not identify its managed source case")
         if expected_current_sha256 is not None and not re.fullmatch(HASH_PATTERN, str(expected_current_sha256)):
             raise ValueError("Invalid expected working workbook hash")
+    for path in (workbook, transcript):
+        _no_link(path, regular=True)
     validate_plan(plan, transcript.read_bytes(), project=project)
     validate_workbook_profile(workbook.read_bytes())
     # In project mode the lock file must stay inside the movable project.
@@ -1480,10 +1583,20 @@ def apply_locked(workbook, transcript, plan, output, *, project=False, expected_
         source_case = _managed_case_from_source(output, transcript)
         if source_case is not None and plan.get("case_id") != source_case:
             raise ValueError("Нет сохранённой обработки с указанными данными: plan does not identify its managed source case")
+    for path in (workbook, transcript):
+        _no_link(path, regular=True)
     data, source = workbook.read_bytes(), transcript.read_bytes()
     validate_plan(plan, source, project=project)
     validate_workbook_profile(data)
     match_pin = _managed_task_match_pin(output, plan, transcript) if project else None
+    if manual_guard_version(plan):
+        if not match_pin or match_pin[1] != MANUAL_GUARD_VERSION:
+            raise ValueError("Manual guard requires its managed case")
+        import review
+        import project_flow as flow
+        guarded_case = flow.meeting_path(output, plan["case_id"])
+        if review.verified_plan(output, guarded_case) != plan:
+            raise ValueError("Manual guard requires the sealed matching review")
     plan_hash = sha256(canonical(plan).encode())
     history = (output / ".meeting-protocol" if project else output) / "history"
     current = output / CURRENT_NAME
@@ -1498,12 +1611,18 @@ def apply_locked(workbook, transcript, plan, output, *, project=False, expected_
     previous, prior = runs[-1] if runs else (None, None)
     previous_digest = sha256((previous / "manifest.json").read_bytes()) if previous else None
 
+    new_run = not run.exists()
+
     def unchanged():
         if project:
             for path in (workbook, transcript, history, current):
                 _project_path(output, path)
             if _managed_task_match_pin(output, plan, transcript) != match_pin:
                 raise ValueError("Managed case matcher version changed during processing")
+            if new_run and source_case is None:
+                _require_managed_guard_source(output, runs)
+            if manual_guard_version(plan) and review.verified_plan(output, guarded_case) != plan:
+                raise ValueError("Manual guard review changed during processing")
             _check_originals(output, plan)
             _managed_identity(output, transcript, plan, runs)
         if workbook.read_bytes() != data or transcript.read_bytes() != source:
@@ -1547,6 +1666,8 @@ def apply_locked(workbook, transcript, plan, output, *, project=False, expected_
             raise ValueError("Refusing to overwrite an edited workbook during recovery")
         return publish(prior)
 
+    if project and source_case is None:
+        _require_managed_guard_source(output, runs)
     if project and plan.get("protocol_contract") != "1":
         raise ValueError("New project decisions require protocol_contract=1")
     if project and current_hash != expected_current_sha256:
@@ -1609,7 +1730,7 @@ def apply_locked(workbook, transcript, plan, output, *, project=False, expected_
             if plan.get(key) is not None:
                 manifest[key] = plan[key]
         if project:
-            manifest["history_version"] = HISTORY_VERSION
+            manifest["history_version"] = MANUAL_GUARD_HISTORY_VERSION if manual_guard_version(plan) else HISTORY_VERSION
             manifest.update({key: plan[key] for key in REVISION_FIELDS if key in plan})
         elif "task_match_version" in plan:
             # The legacy export CLI may receive a newly compiled project plan.

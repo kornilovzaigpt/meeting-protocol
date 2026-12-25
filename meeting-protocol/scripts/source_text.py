@@ -4,6 +4,7 @@ import xml.etree.ElementTree as ET
 from zipfile import BadZipFile, ZipFile
 
 import protocol_history as ph
+from display_markdown import literal_markdown
 from mp_io import TEXT, put, require, moment, sha256, filled
 
 STAMP = r"(?:\d{1,3}:)?[0-5]?\d:[0-5]\d(?:[.,]\d{1,3})?"
@@ -51,7 +52,23 @@ def decode_export(path):
     return raw.decode("utf-8-sig")
 
 
-def canonical_export(path):
+def require_chronological_order(entries):
+    """Reject reversed known starts without sorting or changing source citations."""
+    previous = None
+    for entry in entries:
+        start = entry["start_ms"]
+        if start is None:
+            continue
+        if previous is not None:
+            require(start >= previous["start_ms"],
+                    f"Таймкоды абзацев {previous['paragraph']} и {entry['paragraph']} "
+                    "идут в обратном порядке. Проверьте исходную расшифровку.")
+        previous = entry
+
+
+def canonical_export(path, *, validate_order=False):
+    """Canonical representation is stable for replay; new imports opt into order checks."""
+    ph._no_link(path, regular=True, allow_hardlink=True)
     suffix = path.suffix.casefold()
     raw = None
     if suffix == ".docx":
@@ -94,27 +111,30 @@ def canonical_export(path):
                         "speaker_status": "reported" if speaker else "unknown",
                         "speaker_basis": "Метка в исходном экспорте" if speaker else None,
                         "origin": origin, "source_sha256": original_sha, "unclear": bool(UNCLEAR.search(body))})
+    if validate_order:
+        require_chronological_order(entries)
     return data, entries
 
 
-def render(entries, date, topics=None, *, audio=False):
+def render(entries, date, topics=None, *, audio=False, literal=False):
+    display = literal_markdown if literal else lambda value: value
     lines = ["# Расшифровка совещания", "", f"Дата — {date or 'не установлена'}.",
              "Время отсчитывается от начала записи. Интервалы реплик приблизительны." if audio
              else "Источник — переданный текст. Метки спикеров взяты из экспорта.", ""]
     for e in entries:
         topic = (topics or {}).get(str(e["paragraph"]))
         if topic:
-            lines.extend(["## " + topic, ""])
-        who = e.get("speaker") or "Говорящий не установлен"
+            lines.extend(["## " + display(topic), ""])
+        who = display(e.get("speaker") or "Говорящий не установлен")
         if e.get("speaker_status") == "tentative":
             who += " (предположительно)"
         stamp = moment(e["start_ms"])
         if e["end_ms"] is not None:
             stamp += "–" + moment(e["end_ms"])
         if audio:
-            lines.extend([f"**{stamp} · {who}**  ", e["text"], ""])
+            lines.extend([f"**{stamp} · {who}**  ", display(e["text"]), ""])
         else:
-            lines.extend([e["text"], ""])
+            lines.extend([display(e["text"]), ""])
     return "\n".join(lines)
 
 
@@ -132,7 +152,7 @@ def text_questions(entries):
 
 
 def save_text(meeting, path, original, date):
-    data, entries = canonical_export(path)
+    data, entries = canonical_export(path, validate_order=True)
     for e in entries:
         e["original"] = original
     folder = meeting / TEXT

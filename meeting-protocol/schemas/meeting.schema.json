@@ -67,6 +67,7 @@
   "type": "object",
   "properties": {
     "task_match_version": {"type": "integer", "const": 2},
+    "manual_guard_version": {"type": "integer", "const": 1},
     "case_id": {
       "type": "string",
       "pattern": "^[MC]-[0-9]{6}$"

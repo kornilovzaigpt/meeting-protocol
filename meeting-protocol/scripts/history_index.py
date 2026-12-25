@@ -391,9 +391,9 @@ def _decisions(plan, details, matched, *, project):
 
 
 class _History:
-    def __init__(self, root):
+    def __init__(self, root, *, runs=None):
         self.root = Path(root).resolve(strict=True)
-        self.runs = _read_runs(self.root)
+        self.runs = _read_runs(self.root) if runs is None else runs
         self.book = None
         self.ids, self.aliases, self.external = {}, defaultdict(set), {}
         self.events, self.decisions, self.meetings = [], [], []
@@ -569,6 +569,99 @@ def task_ids(root, data: bytes, *, task_match_version=ph.TASK_MATCH_VERSION) -> 
     if history.book and history.book.sha == ph.sha256(data):
         return history.ids
     return _transfer(history.book, _Book(data), history.ids, task_match_version=task_match_version)[0]
+
+
+def manual_conflicts(root, data, plan):
+    """Proven business-cell overlaps with the latest customer-owned value.
+
+    Replay the verified prefix that existed before this plan, not the current
+    mutable workbook or saved diff JSON. A later meeting that never changed a
+    particular field does not silently take ownership of an external value.
+    """
+    if not ph.manual_guard_version(plan):
+        return []
+    require(ph.sha256(data) == plan["workbook_sha256"], "Основание защиты ручных правок изменено")
+    runs = _read_runs(root)
+    plan_hash = digest(plan)
+    archived = [i for i, (_, info) in enumerate(runs) if info["plan_sha256"] == plan_hash]
+    require(len(archived) <= 1, "Неоднозначная история защиты ручных правок")
+    if archived:
+        runs = runs[:archived[0]]
+    history = _History(root, runs=runs)
+    if not history.book:
+        require(not plan.get("external_basis"), "Нет прежней книги для ручных правок")
+        return []
+    candidate = _Book(data)
+    external = plan.get("external_basis")
+    require((history.book.sha != candidate.sha) == bool(external)
+            and (not external or external["previous_output_sha256"] == history.book.sha),
+            "Основание ручных правок отличается от проверенной истории")
+    fields = set("CDEFGIJ")
+    latest = {}
+    unresolved = {}
+
+    def record(event, origin):
+        task, field = event.get("task_id"), event.get("field")
+        if not task or field not in fields or event.get("change", "cell") != "cell":
+            return
+        if event.get("kind") in {"meeting", "correction"}:
+            latest.pop((task, field), None)
+            return
+        if event.get("kind") not in {"external", "current"} or event.get("selected") is False:
+            return
+        if event.get("match") == "unresolved":
+            # An independently matched current row has a fresh identity. Never
+            # infer a previous field from its physical position or title.
+            if event.get("previous_row") is None and event.get("after") is not None:
+                unresolved[task, field] = {**event, "origin": origin}
+            return
+        if event.get("match") == "address":
+            return
+        latest[task, field] = {**event, "origin": origin}
+
+    for event in history.events:
+        record(event, event.get("run"))
+    if history.book.sha == candidate.sha:
+        ids = history.ids
+    else:
+        changes, ids = _difference(history.book, candidate, history.ids,
+                                  task_match_version=ph.task_match_version(plan))
+        for event in changes:
+            record({**event, "kind": "current"}, None)
+
+    def norm(value):
+        return None if value is None or value == "" else str(value)
+
+    result = []
+    for op in plan["operations"]:
+        if op["op"] not in {"UPDATE", "DELETE"}:
+            continue
+        row, task = op["row"], op["task_id"]
+        require(ids.get(row) == task, "Ручные правки: ID не соответствует выбранной строке")
+        values = candidate.tasks[row]
+        for field in sorted(fields):
+            event = latest.get((task, field))
+            if op["op"] == "DELETE":
+                event = event or unresolved.get((task, field))
+                proposed = None
+                evidence_field = "DELETE"
+            else:
+                if field not in op.get("values", {}):
+                    continue
+                proposed = norm(op["values"][field])
+                if proposed == norm(values.get(field)):
+                    continue
+                evidence_field = field
+            if not event or norm(event["after"]) != norm(values.get(field)):
+                continue
+            conflict = {"task_id": task, "row": row, "field": field, "op": op["op"],
+                        "before": norm(event["before"]), "manual": norm(event["after"]),
+                        "proposed": proposed, "match": event["match"], "origin": event["origin"],
+                        "previous_output_sha256": history.book.sha, "workbook_sha256": candidate.sha,
+                        "field_evidence": op.get("field_evidence", {}).get(evidence_field, []),
+                        "chronology": op.get("chronology")}
+            result.append({"id": "manual-" + digest(conflict), **conflict})
+    return result
 
 
 def _business(events):

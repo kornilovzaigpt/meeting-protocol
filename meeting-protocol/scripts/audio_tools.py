@@ -19,6 +19,7 @@ import uuid
 import wave
 
 from mp_io import AUDIO, digest, load, local as _inside, put
+from protocol_history import _no_link
 
 
 RATE = 16000
@@ -44,6 +45,7 @@ def _digest(stream):
 
 
 def _hash(path):
+    _no_link(path, regular=True)
     with path.open("rb") as stream:
         return _digest(stream)
 
@@ -121,6 +123,7 @@ def ffmpeg_version():
 
 
 def _input(path, *, known_mp3=False):
+    _no_link(path, regular=True)
     # Prevent a renamed playlist from silently reading other files or URLs.
     # Known generated clips can be shorter than the MP3 auto-probe needs.
     return ["-protocol_whitelist", "file,pipe", "-format_whitelist", FORMATS,
@@ -346,6 +349,7 @@ def _encode_chunk(pcm, path, expected, saved):
             raise ValueError("Копия после восстановления отличается от зафиксированной")
         if path.exists() and _hash(path) != result["sha256"]:
             raise ValueError(f"Неизвестный файл на месте {path.name}")
+        _no_link(path, regular=True)
         os.replace(temp, path)
         return result
     finally:
@@ -511,6 +515,7 @@ def _fragment_properties(root, folder, part, left, right, variant):
 
 
 def _wave_info(path):
+    _no_link(path, regular=True)
     try:
         with wave.open(str(path), "rb") as stream:
             if stream.getsampwidth() != 2 or stream.getframerate() != RATE:
@@ -598,6 +603,7 @@ def extract(root, meeting, start_ms, end_ms, variant="original"):
             if ((path.exists() and _hash(path) != result["sha256"]) or
                     (manifest.exists() and _load(manifest) != result) or _hash(source) != part["sha256"]):
                 raise ValueError(f"Расходятся данные переслушивания {path.name}")
+            _no_link(path, regular=True)
             os.replace(temp, path)
             _save(manifest, result)
             results.append(result)

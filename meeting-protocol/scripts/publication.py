@@ -1,9 +1,14 @@
 """Visible meeting outputs and a recoverable publication on top of protocol_history."""
 from collections import Counter
+from datetime import date as calendar_date
 import json
+import os
+import re
+import stat
 from pathlib import Path
 
 import history_index
+from display_markdown import literal_markdown
 import comparisons
 import listening
 import project_flow as flow
@@ -15,6 +20,8 @@ from mp_io import (META, INPUT, TEXT, VALIDATION, PUBLICATION, REVIEWS, DECISION
 
 MONTHS = "Январь Февраль Март Апрель Май Июнь Июль Август Сентябрь Октябрь Ноябрь Декабрь".split()
 LATEST = "Последняя сводка.md"
+SUMMARY_VERSION = 2
+DISPLAY_VERSION = 1
 FIELDS = dict(zip(ph.COLUMNS, ("Номер", "Ответственный", "Поручение", "Дата", "Срок",
                                "Прогноз", "Остаток", "Статус", "Комментарий", "Планёрка")))
 
@@ -39,55 +46,70 @@ def _archive_name(info, *, only=False):
     return "Архив совещаний/" + folder
 
 
-def _evidence(lines, clues):
+def _display(value, literal):
+    return literal_markdown(value) if literal else value
+
+
+def _inline(value, literal):
+    return _summary_literal(value) if literal else value
+
+
+def _display_cell(value, literal):
+    if not literal:
+        return cell(value)
+    return _summary_literal("—" if value is None else value)
+
+
+def _evidence(lines, clues, *, literal=False):
     for clue in clues:
         origin = f"Абзац {clue['paragraph']}"
         if clue.get("time_start"):
-            origin += " · " + clue["time_start"]
+            origin += " · " + _inline(clue["time_start"], literal)
             if clue.get("time_end"):
-                origin += "–" + clue["time_end"]
+                origin += "–" + _inline(clue["time_end"], literal)
         if clue.get("speaker"):
-            origin += f" · {clue['speaker']}"
+            origin += f" · {_inline(clue['speaker'], literal)}"
             if clue.get("speaker_status") == "tentative":
                 origin += " (предположительно)"
         lines.extend(["", origin, ""])
-        lines.extend("> " + s for s in clue["quote"].splitlines())
+        lines.extend("> " + s for s in _display(clue["quote"], literal).splitlines())
         lines.append("")
 
 
-def _changes(records, info):
+def _changes(records, info, *, literal=False):
     lines = ["# Изменения протокола", ""]
     if info.get("corrects_run"):
-        lines += [f"Исправление {info['corrects_run']}. {info['correction_reason']}", ""]
+        lines += [f"Исправление {_inline(info['corrects_run'], literal)}. {_display(info['correction_reason'], literal)}", ""]
     if info.get("external_basis"):
         lines += ["В основание приняты внешние правки. Они учтены отдельно от поручений встречи.", ""]
     if not records:
         lines.append("Изменений в рабочей книге нет.")
     for row in records:
         kind = {"ADD": "Добавлено", "UPDATE": "Обновлено", "DELETE": "Удалено"}[row["op"]]
-        lines.extend([f"## {kind} · {row['task_id']} · строка {row['row']}", "",
-                      row.get("reason", ""), "", "| Поле | Раньше | Сейчас |", "|---|---|---|"])
+        lines.extend([f"## {kind} · {_inline(row['task_id'], literal)} · строка {row['row']}", "",
+                      _display(row.get("reason", ""), literal), "", "| Поле | Раньше | Сейчас |", "|---|---|---|"])
         for col in ph.COLUMNS:
             a = row["before"].get(col)
             b = row["after"].get(col)
             if a != b:
-                lines.append(f"| {FIELDS[col]} | {cell(a)} | {cell(b)} |")
-        _evidence(lines, row["evidence"])
+                lines.append(f"| {FIELDS[col]} | {_display_cell(a, literal)} | {_display_cell(b, literal)} |")
+        _evidence(lines, row["evidence"], literal=literal)
     return "\n".join(lines) + "\n"
 
 
-def _exceptions(plan):
+def _exceptions(plan, *, literal=False):
     lines = ["# Исключения", ""]
     if not plan["exceptions"]:
         lines += ["Нерешённых изменений протокола не зарегистрировано."]
     for item in plan["exceptions"]:
-        lines += [f"## {item['title']}", "", item["reason"], "", f"**Риск** — {item['risk']}",
-                  "", f"**Рекомендация** — {item['recommendation']}"]
-        _evidence(lines, item["evidence"])
+        lines += [f"## {_inline(item['title'], literal)}", "", _display(item["reason"], literal), "",
+                  f"**Риск** — {_display(item['risk'], literal)}", "",
+                  f"**Рекомендация** — {_display(item['recommendation'], literal)}"]
+        _evidence(lines, item["evidence"], literal=literal)
     return "\n".join(lines) + "\n"
 
 
-def _unclear(case, entries):
+def _unclear(case, entries, *, literal=False):
     unresolved = load(case / TEXT / "unresolved.json")
     lines = ["# Неразборчивые фрагменты", ""]
     if not unresolved:
@@ -98,18 +120,18 @@ def _unclear(case, entries):
         start = question.get("start_ms", row["start_ms"])
         end = question.get("end_ms", row["end_ms"])
         lines += [f"## Абзац {n} · {moment(start)}–{moment(end)}", "",
-                  question["question"], "", "> " + row["text"].replace("\n", "\n> "), ""]
+                  _display(question["question"], literal), "", "> " + _display(row["text"], literal).replace("\n", "\n> "), ""]
         if question.get("uncertain_quote"):
-            lines += ["Участок с сомнительным чтением — " + question["uncertain_quote"], ""]
+            lines += ["Участок с сомнительным чтением — " + _display(question["uncertain_quote"], literal), ""]
         for key, label in (("reason", "Наблюдение"), ("risk", "Риск"), ("recommendation", "Дальше")):
             if question.get(key):
-                lines.extend([f"**{label}** — {question[key]}", ""])
+                lines.extend([f"**{label}** — {_display(question[key], literal)}", ""])
         if question.get("variants"):
-            lines.extend(["Варианты для проверки, не цитаты", ""] + ["- " + x for x in question["variants"]] + [""])
+            lines.extend(["Варианты для проверки, не цитаты", ""] + ["- " + _inline(x, literal) for x in question["variants"]] + [""])
     return "\n".join(lines) + "\n"
 
 
-def _quality(case, info, plan):
+def _quality(case, info, plan, *, literal=False):
     q = load(case / TEXT / "transcription-coverage.json")
     lines = ["# Качество и полнота", "", f"Встреча {info['meeting_id']}. Абзацев в расшифровке — {q['paragraphs']}.", ""]
     if q["audio"]:
@@ -124,13 +146,13 @@ def _quality(case, info, plan):
                   f"| Независимые находки | {q['independent_findings']} |",
                   f"| Расхождения | {q['discrepancies']} |",
                   f"| Разрешено | {q['resolved']} |", f"| Осталось неопределённостей | {q['unresolved']} |", ""]
-        lines.extend(["- " + str(w) for w in q.get("warnings", [])])
+        lines.extend(["- " + _inline(str(w), literal) for w in q.get("warnings", [])])
         if info.get("parallel"):
             lines += ["", "Дополнительные дорожки имеют собственные шкалы. В длительность включена только основная."]
             alignment = load(case / TEXT / "comparison.json")["parallel"]
             for record in info["parallel"]:
                 extra = alignment[record["sha256"]]
-                lines += ["", f"**{record['original']}** · {extra['alignment']}", "", extra["result"]]
+                lines += ["", f"**{_inline(record['original'], literal)}** · {_inline(extra['alignment'], literal)}", "", _display(extra["result"], literal)]
         if info.get("transcript_revision"):
             lines += ["", f"Версия после переслушивания — {info['transcript_revision']['number']}."]
         lines += ["", "Полное покрытие времени не гарантирует точность распознавания. "
@@ -150,29 +172,110 @@ def _quality(case, info, plan):
     return "\n".join(lines) + "\n"
 
 
-def _summary(info, plan, folder):
+def _summary(info, plan, folder, *, literal=False):
     counts = Counter(x["op"] for x in plan["operations"])
     date = info["meeting_date"] or "не установлена"
-    lines = [f"# Совещание №{int(info['meeting_id'][2:]):03}", "", f"Дата — {date}.", "", plan["summary"], "",
+    lines = [f"# Совещание №{int(info['meeting_id'][2:]):03}", "", f"Дата — {date}.", "", _display(plan["summary"], literal), "",
              f"Добавлено — {counts['ADD']}. Изменено — {counts['UPDATE']}. Удалено — {counts['DELETE']}. "
              f"Исключений — {len(plan['exceptions'])}.", ""]
     if info.get("external_basis"):
         lines += ["Ручные правки основания учтены отдельно. Автор изменений не устанавливался.", ""]
     if info.get("corrects_run"):
-        lines += ["Исправление предыдущего разбора. " + info["correction_reason"], ""]
+        lines += ["Исправление предыдущего разбора. " + _display(info["correction_reason"], literal), ""]
     for name, title in (("operations", "Изменения"), ("context", "Контекст"), ("exceptions", "Требуют уточнения")):
         if plan[name]:
             lines.extend(["## " + title, ""])
         for entry in plan[name]:
             if name == "operations":
                 task = entry.get("values", {}).get("D") or next(i["title"] for i in plan["items"] if i["id"] == entry["items"][0])
-                lines.append(f"- {entry['task_id']} · {task}")
+                lines.append(f"- {_inline(entry['task_id'], literal)} · {_inline(task, literal)}")
             else:
-                lines.append(f"- {entry['title']}. {entry['reason']}")
+                lines.append(f"- {_inline(entry['title'], literal)}. {_inline(entry['reason'], literal)}")
         lines.append("")
     lines += ["Подробные изменения, цитаты, исключения и отчёт о качестве находятся в архиве встречи.", "",
               f"`{folder}`", ""]
     return "\n".join(lines)
+
+
+def _summary_literal(value):
+    return literal_markdown(str(value).replace("\r\n", "\n").replace("\r", "\n").replace("\n", " ↵ "))
+
+
+def _summary_field(record, side, column, book):
+    """Render the stored value, with typed Excel dates interpreted as in history."""
+    raw = record[side].get(column)
+    if column == "F":
+        day = book.calendar(record["row"], column)
+        if day:
+            return calendar_date.fromisoformat(day).strftime("%d.%m.%Y")
+        return _summary_literal(raw) + " (как в книге; календарная дата не установлена)" if raw else "не установлен"
+    if not raw:
+        return {"C": "не указан", "I": "не указан", "J": "нет комментария"}.get(column, "—")
+    return _summary_literal(raw)
+
+
+def _summary_operation(record, old, new):
+    op = record["op"]
+    side, book = ("before", old) if op == "DELETE" else ("after", new)
+    task = _summary_field(record, side, "D", book)
+    label = {"ADD": "Добавлено", "UPDATE": "Обновлено", "DELETE": "Удалено из реестра"}[op]
+    lines = [f"- **{label}** · {task} · {_summary_literal(record['task_id'])}"]
+    for column, heading in (("C", "Ответственный"), ("F", "Срок"), ("I", "Статус"), ("J", "Комментарий")):
+        current = _summary_field(record, side, column, book)
+        if op == "DELETE":
+            heading += " до удаления"
+        elif op == "UPDATE":
+            previous = _summary_field(record, "before", column, old)
+            if previous != current:
+                current = previous + " → " + current
+        lines.append(f"  - {heading}: {current}")
+    if op == "UPDATE" and record["before"].get("D") != record["after"].get("D"):
+        lines.append(f"  - Прежнее поручение: {_summary_field(record, 'before', 'D', old)}")
+    if op == "DELETE":
+        lines.append(f"  - Основание удаления: {_summary_literal(record['reason'])}")
+    return lines
+
+
+def _summary_v2(info, plan, folder, records, before, after):
+    """Use only the verified affected row snapshots, not candidate item titles."""
+    counts = Counter(row["op"] for row in records)
+    day = info["meeting_date"] or "не установлена"
+    lines = [f"# Совещание №{int(info['meeting_id'][2:]):03}", "", f"Дата — {day}.", "", literal_markdown(plan["summary"]), "",
+             f"Добавлено — {counts['ADD']}. Изменено — {counts['UPDATE']}. Удалено — {counts['DELETE']}. "
+             f"Исключений — {len(plan['exceptions'])}.", ""]
+    if info.get("external_basis"):
+        lines += ["Ручные правки основания учтены отдельно. Автор изменений не устанавливался.", ""]
+    if info.get("corrects_run"):
+        lines += ["Исправление предыдущего разбора. " + _summary_literal(info["correction_reason"]), ""]
+    if records:
+        old, new = history_index._Book(before), history_index._Book(after)
+        lines += ["## Изменения", ""]
+        for record in records:
+            lines.extend(_summary_operation(record, old, new))
+        lines.append("")
+    for name, title in (("context", "Контекст"), ("exceptions", "Требуют уточнения")):
+        if plan[name]:
+            lines.extend(["## " + title, ""])
+        for entry in plan[name]:
+            lines.append(f"- {_summary_literal(entry['title'])}. {_summary_literal(entry['reason'])}")
+        lines.append("")
+    lines += ["Подробные изменения, цитаты, исключения и отчёт о качестве находятся в архиве встречи.", "",
+              f"`{folder}`", ""]
+    return "\n".join(lines)
+
+
+def _intent_versions(intent, expected, *, update):
+    require(isinstance(intent, dict) and
+            {key: value for key, value in intent.items() if key not in {"summary_version", "display_version"}} == expected,
+            "Не совпадает ожидаемый архив")
+    if "summary_version" in intent:
+        require(update and type(intent["summary_version"]) is int and intent["summary_version"] == SUMMARY_VERSION,
+                "Не совпадает версия сводки")
+    if "display_version" in intent:
+        require(type(intent["display_version"]) is int and intent["display_version"] == DISPLAY_VERSION,
+                "Не совпадает версия отображения")
+    # Old intents omit both markers; their partial output must replay exactly.
+    return intent.get("summary_version", 1), intent.get("display_version", 0)
 
 
 def _mapping(info):
@@ -199,29 +302,37 @@ def _visible(root, case, info, plan=None, run=None, records=None):
     if not plan:
         publication /= "transcript"
     intent = publication / "intent.json"
+    expected_intent = {"folder": folder, "case": case.name, "plan": digest(plan)}
     if not intent.exists():
         require(not destination.exists(), f"Каталог занят. Ничего не заменено — {folder}")
-        put(intent, {"folder": folder, "case": case.name, "plan": digest(plan)}, immutable=True)
-    require(load(intent) == {"folder": folder, "case": case.name, "plan": digest(plan)}, "Не совпадает ожидаемый архив")
+        versioned = {**expected_intent, "display_version": DISPLAY_VERSION}
+        if plan:
+            versioned["summary_version"] = SUMMARY_VERSION
+        put(intent, versioned, immutable=True)
+    version, display_version = _intent_versions(load(intent), expected_intent, update=bool(plan))
+    literal = display_version == DISPLAY_VERSION
     entries = load(case / TEXT / "merged-transcript.json")
-    files = {"Расшифровка.md": (case / TEXT / "Расшифровка.md").read_bytes(),
-             "Неразборчивые фрагменты.md": _unclear(case, entries),
-             "Отчёт о качестве.md": _quality(case, info, plan)}
+    transcript = (listening.markdown(case, info["meeting_date"], literal=True) if literal else
+                  (case / TEXT / "Расшифровка.md").read_bytes())
+    files = {"Расшифровка.md": transcript,
+             "Неразборчивые фрагменты.md": _unclear(case, entries, literal=literal),
+             "Отчёт о качестве.md": _quality(case, info, plan, literal=literal)}
     if info["references"] and not info.get("transcript_revision"):
         ref = load(case / TEXT / "comparison.json")["reference"]
         source = load(case / INPUT / "reference" / TEXT / "merged-transcript.json")
         lines = ["# Сверка переданного текста со звуком", ""]
         for e in source:
             note = ref[str(e["paragraph"])]
-            lines += [f"## Абзац {e['paragraph']}", "", "> " + e["text"].replace("\n", "\n> "),
-                      "", f"{note['result']} · {note['target']}", ""]
+            lines += [f"## Абзац {e['paragraph']}", "", "> " + _display(e["text"], literal).replace("\n", "\n> "),
+                      "", f"{_inline(note['result'], literal)} · {_inline(note['target'], literal)}", ""]
         files["Сверка с аудио.md"] = "\n".join(lines)
     if plan:
         files["Протокол до совещания.xlsx"] = (run / "before.xlsx").read_bytes()
         files["Протокол после совещания.xlsx"] = (run / "after.xlsx").read_bytes()
-        files["Исключения.md"] = _exceptions(plan)
-        files["Сводка совещания.md"] = _summary(info, plan, folder)
-        files["Изменения протокола.md"] = _changes(records, info)
+        files["Исключения.md"] = _exceptions(plan, literal=literal)
+        files["Сводка совещания.md"] = (_summary(info, plan, folder, literal=literal) if version == 1 else
+            _summary_v2(info, plan, folder, records, files["Протокол до совещания.xlsx"], files["Протокол после совещания.xlsx"]))
+        files["Изменения протокола.md"] = _changes(records, info, literal=literal)
     paths = {}
     for name, source in _mapping(info).items():
         target = local(destination, name)
@@ -234,6 +345,10 @@ def _visible(root, case, info, plan=None, run=None, records=None):
     result = {"archive": folder, "run": run.name if run else None, "files": paths, "case_id": info["case_id"]}
     if not plan:
         result.update(mode=info["mode"], meeting_date=info["meeting_date"], source_sha256=info["source_sha256"])
+    elif version == SUMMARY_VERSION:
+        result["summary_version"] = version
+    if display_version == DISPLAY_VERSION:
+        result["display_version"] = display_version
     put(publication / "publication-manifest.json", result, immutable=True)
     put(publication / "checksums.json", paths, immutable=True)
     return result
@@ -271,9 +386,14 @@ def verify_visible(root, case, *, only=False):
         info["meeting_date"] = report.get("meeting_date", info["meeting_date"])
         require(info["mode"] in {"check", "transcribe"} and report.get("source_sha256", info["source_sha256"])
                 == info["source_sha256"], "Не совпала исходная выдача текста")
+    plan = None if only else load(case / DECISIONS / "decisions.json")
     intent = load(publication / "intent.json")
-    require(intent["case"] == case.name and intent["folder"] == report["archive"]
-            and report["files"], "Нарушена связь с планом публикации")
+    _intent_versions(intent, {"case": case.name, "folder": report["archive"], "plan": digest(plan)},
+                     update=not only)
+    require(all((key in intent) == (key in report) and
+                (key not in intent or type(report[key]) is int and report[key] == intent[key])
+                for key in ("summary_version", "display_version")) and report["files"],
+            "Нарушена связь с планом публикации или версией отображения")
     require(report["case_id"] == case.name and report["archive"] == _archive_name(info, only=only)
             and report["files"] == load(publication / "checksums.json"), "Нарушена связь архива встречи")
     for path, h in report["files"].items():
@@ -407,6 +527,99 @@ def _repair_published_pointer(root, case, state, plan, report, runs):
     else:
         require(not state.get("settlement"), "Не хватает сведений о сохраненной ручной редакции")
     put(pointer, state)
+
+
+def recover_create_only_link(root, case):
+    """Repair only a POSIX own-temp alias left after committing a new workbook.
+
+    Called by CLI resume while holding the coordinator lock. No workbook bytes
+    are written; any unproven link remains untouched and requires intervention.
+    """
+    if os.name == "nt":
+        return  # Windows create-only publication uses rename, not link.
+    current = root / ph.CURRENT_NAME
+    try:
+        initial = current.lstat()
+    except FileNotFoundError:
+        return
+    ph._check_node(initial, current, regular=True, allow_hardlink=True)
+    if initial.st_nlink == 1:
+        return
+    require(initial.st_nlink == 2, "Неподтвержденные жесткие ссылки рабочей книги")
+
+    state = load(case / "processing-state.json")
+    info = flow.ensure_inputs(root, case)
+    require(state["stage"] == "pending" and info["mode"] == "update"
+            and info["expected_current_sha256"] is None and info["workbook"] != ph.CURRENT_NAME
+            and not (case / "transition.json").exists(), "Нет ожидающей первичной публикации")
+    plan = review.verified_plan(root, case)
+    attempt = {"case_id": case.name, "run": "run-" + digest(plan)[:20], "plan_sha256": digest(plan),
+               "reviewed_sha256": state["reviewed_sha256"], "expected_current_sha256": None,
+               "workbook_sha256": info["workbook_sha256"], "source_sha256": info["source_sha256"]}
+    pending = pending_file(root, case)
+    require(plan.get("case_id") == case.name
+            and state.get("path") == relative(root, case)
+            and {k: v for k, v in state.items() if k not in {"stage", "path", "updated_utc"}} == attempt
+            and load(local(root, META + "/state.json")) == state
+            and sorted(pending.parent.glob("*.json")) == [pending] and load(pending) == attempt,
+            "Не совпала контрольная точка первичной публикации")
+    runs = flow.history(root)
+    require(bool(runs), "Нет проверенного архива первичной публикации")
+    run, manifest = runs[-1]
+    require(run.name == attempt["run"] and manifest.get("case_id") == case.name
+            and manifest.get("meeting_id") == info["meeting_id"]
+            and manifest.get("current_at_start_sha256") is None
+            and manifest.get("plan_sha256") == attempt["plan_sha256"]
+            and manifest.get("before_sha256") == attempt["workbook_sha256"]
+            and manifest.get("source_sha256") == attempt["source_sha256"]
+            and load(run / "decisions.json") == plan,
+            "Архив не относится к ожидающей первичной публикации")
+    after = local(root, relative(root, run / "after.xlsx")).read_bytes()
+    require(ph.sha256(after) == manifest["after_sha256"], "Изменена архивная книга")
+    ph.validate_workbook_profile(after)
+    ph._check_unlocked(current)
+
+    # Anchor both checks and the unlink to the same project directory descriptor.
+    directory_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        pattern = re.compile(r"\." + re.escape(current.name) + r"\.[0-9a-f]{32}")
+        def node(name):
+            return os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+        def same_regular(name, original, links):
+            observed = node(name)
+            ph._check_node(observed, root / name, regular=True, allow_hardlink=True)
+            require(observed.st_nlink == links and os.path.samestat(observed, original),
+                    "Изменилась жесткая ссылка рабочей книги")
+            return observed
+
+        same_regular(current.name, initial, 2)
+        aliases = [name for name in os.listdir(directory_fd) if pattern.fullmatch(name)
+                   and os.path.samestat(node(name), initial)]
+        require(len(aliases) == 1, "Не найдена единственная временная ссылка собственной публикации")
+        alias = aliases[0]
+        same_regular(alias, initial, 2)
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        fd = os.open(current.name, flags, dir_fd=directory_fd)
+        with os.fdopen(fd, "rb") as stream:
+            opened = os.fstat(stream.fileno())
+            ph._check_node(opened, current, regular=True, allow_hardlink=True)
+            require(opened.st_nlink == 2 and os.path.samestat(opened, initial),
+                    "Рабочая книга изменилась во время восстановления")
+            if ph.fcntl is not None:
+                try:
+                    ph.fcntl.flock(stream, ph.fcntl.LOCK_EX | ph.fcntl.LOCK_NB)
+                except BlockingIOError as exc:
+                    raise PermissionError("Workbook is open in another application") from exc
+            require(stream.read() == after, "Рабочая книга не совпадает с архивным результатом")
+            # Last checks immediately before unlink; never remove a foreign inode.
+            same_regular(current.name, opened, 2)
+            same_regular(alias, opened, 2)
+            os.unlink(alias, dir_fd=directory_fd)
+            same_regular(current.name, opened, 1)
+            stream.seek(0)
+            require(stream.read() == after, "Рабочая книга изменилась после восстановления")
+    finally:
+        os.close(directory_fd)
 
 
 def publish(root, case, *, keep_current=None, basis=None):

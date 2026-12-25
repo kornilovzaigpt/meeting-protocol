@@ -228,7 +228,18 @@
         "checked": {"$ref": "#/$defs/ids"},
         "book_sha256": {"$ref": "#/$defs/sha"},
         "rows": {"type": "array", "uniqueItems": true, "items": {"type": "integer", "minimum": 1}},
-        "chronology": {"$ref": "#/$defs/text"}
+        "chronology": {"$ref": "#/$defs/text"},
+        "manual_conflicts": {
+          "type": "object", "propertyNames": {"pattern": "^manual-[0-9a-f]{64}$"},
+          "additionalProperties": {
+            "type": "object", "additionalProperties": false, "required": ["decision", "basis", "conflict"],
+            "properties": {
+              "decision": {"enum": ["allow", "exception"]},
+              "basis": {"$ref": "#/$defs/text"},
+              "conflict": {"$ref": "decisions.schema.json#/$defs/manualConflict"}
+            }
+          }
+        }
       },
       "unevaluatedProperties": false
     },

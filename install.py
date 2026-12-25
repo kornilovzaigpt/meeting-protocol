@@ -75,7 +75,8 @@ def manifest(root):
         win = PureWindowsPath(name)
         require(p.parts and not p.anchor and not win.anchor and name == p.as_posix()
                 and "\\" not in name and ":" not in name and ".." not in p.parts
-                and all(part and not part.endswith((".", " ")) and not part.startswith(".") for part in p.parts)
+                and all(part and not part.endswith((".", " ")) and not part.startswith(".")
+                        and not PureWindowsPath(part).is_reserved() for part in p.parts)
                 and (name in TOP or (p.parts[0] == NAME and len(p.parts) > 1)),
                 f"Недопустимый путь {name}")
         require(name.casefold() not in keys, f"Двойное имя {name}")

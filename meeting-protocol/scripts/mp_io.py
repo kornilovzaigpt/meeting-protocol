@@ -8,7 +8,7 @@ import shutil
 import tempfile
 
 import protocol_history as ph
-from project.discover_inputs import is_link, sha256
+from project.discover_inputs import sha256
 
 VERSION = "2.1.0"
 SCHEMA = 3
@@ -50,15 +50,13 @@ def local(root, name):
     path = Path(name)
     win = PureWindowsPath(name)
     require(path.parts and not path.anchor and not win.anchor and ".." not in path.parts and ".." not in win.parts
-            and not any(":" in p or p.endswith((" ", ".")) for p in win.parts),
+            and not any(":" in p or p.endswith((" ", ".")) or PureWindowsPath(p).is_reserved()
+                        for p in win.parts),
             f"Недопустимый путь проекта {name}")
     current = root
     for part in path.parts:
         current /= part
-        try:
-            require(not is_link(current.lstat()), f"Ссылка в проекте {name}")
-        except FileNotFoundError:
-            pass
+        ph._no_link(current)
     return current
 
 
@@ -67,19 +65,20 @@ def relative(root, path):
 
 
 def safe_tree(folder):
-    """Check links before traversing a managed area, including nested junctions."""
+    """Check managed nodes before traversal (links, junctions and special files)."""
+    ph._no_link(folder)
     if not folder.exists():
         return
-    require(not is_link(folder.lstat()), f"Ссылка в служебном каталоге {folder.name}")
+    require(folder.is_dir(), f"Ожидался служебный каталог {folder.name}")
     def propagate(error):
         raise error
     for base, dirs, files in os.walk(folder, onerror=propagate):
         for name in dirs + files:
-            path = Path(base) / name
-            require(not is_link(path.lstat()), f"Ссылка в служебном каталоге {name}")
+            ph._no_link(Path(base) / name)
 
 
 def load(path):
+    ph._no_link(path, regular=True)
     def pairs(items):
         result = {}
         for key, value in items:
@@ -96,6 +95,7 @@ def load(path):
 
 
 def optional(path, default=None):
+    ph._no_link(path, regular=True)
     return load(path) if path.is_file() else default
 
 
@@ -108,6 +108,8 @@ def dump(value):
 
 
 def put(path, data, *, immutable=False):
+    ph._no_link(path.parent)
+    ph._no_link(path, regular=True)
     if isinstance(data, str):
         data = data.encode("utf-8")
     elif not isinstance(data, bytes):
@@ -121,6 +123,9 @@ def put(path, data, *, immutable=False):
 
 
 def copy_checked(source, dest, expected):
+    ph._no_link(source, regular=True, allow_hardlink=True)
+    ph._no_link(dest.parent)
+    ph._no_link(dest, regular=True)
     if dest.exists():
         require(sha256(dest) == expected, f"Повреждена сохранённая копия {dest.name}")
         return
@@ -131,6 +136,7 @@ def copy_checked(source, dest, expected):
         shutil.copyfile(source, staged)
         require(sha256(staged) == expected and sha256(source) == expected,
                 f"Изменён вход во время копирования {source.name}")
+        ph._no_link(dest, regular=True)
         os.replace(staged, dest)
     finally:
         staged.unlink(missing_ok=True)
@@ -139,7 +145,7 @@ def copy_checked(source, dest, expected):
 def event(root, kind, *, log="processing", **data):
     folder = local(root, META + "/logs")
     folder.mkdir(parents=True, exist_ok=True)
-    with local(root, f"{META}/logs/{log}.jsonl").open("a", encoding="utf-8", newline="\n") as out:
+    with ph._checked_append(local(root, f"{META}/logs/{log}.jsonl"), "a", encoding="utf-8", newline="\n") as out:
         out.write(ph.canonical({"time_utc": now(), "event": kind, **data}) + "\n")
 
 
