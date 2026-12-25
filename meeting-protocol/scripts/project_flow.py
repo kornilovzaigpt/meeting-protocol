@@ -122,7 +122,7 @@ def next_case(root, correction):
 
 def registry(root, *, save=False):
     runs = history(root)
-    books, sources, meetings = {}, {}, {}
+    books, sources, meetings, raw_sources = {}, {}, {}, {}
     for run, info in runs:
         for key in ("before_sha256", "after_sha256"):
             books[info[key]] = {"run": run.name, "kind": key}
@@ -139,6 +139,7 @@ def registry(root, *, save=False):
             meetings[case.name]["duplicate_of"] = owner
         for s in info["sources"] + info.get("parallel", []) + info.get("references", []):
             sources[s["sha256"]] = owner
+            raw_sources[s["sha256"]] = owner
         for key in ("source_sha256", "set_sha256"):
             if info.get(key):
                 sources.setdefault(info[key], owner)
@@ -147,6 +148,7 @@ def registry(root, *, save=False):
             require(extra["case_id"] == case.name and path.parent.name == extra["sha256"],
                     "Нарушена связь дополнительного текста с обработкой")
             sources[extra["sha256"]] = owner
+            raw_sources[extra["sha256"]] = owner
     for entry in optional(root / META / "registry/aliases.json", []):
         parent = meetings.get(entry["meeting_id"])
         require(parent and sha256(local(root, entry["path"])) == entry["sha256"],
@@ -154,11 +156,37 @@ def registry(root, *, save=False):
         owner = parent.get("duplicate_of", entry["meeting_id"])
         require(sources.get(entry["sha256"], owner) == owner, "У копии разные встречи")
         sources[entry["sha256"]] = owner
+        raw_sources[entry["sha256"]] = owner
     result = {"workbooks": books, "sources": sources, "meetings": meetings}
     if save:
         for name, value in result.items():
             put(root / META / f"registry/{name}.json", value)
-    return result
+    # Keep the existing persisted registry shape; raw provenance is derived
+    # independently so a canonical text hash is not mistaken for a raw input.
+    return {**result, "raw_sources": raw_sources}
+
+
+def _text_equivalent(root, owner, data, entries):
+    """Same canonical words alone are insufficient when cue provenance differs."""
+    canonical = ph.sha256(data)
+    marks = [(e["start_ms"], e["end_ms"], e["speaker"]) for e in entries]
+    known_case = False
+    for case, info, state in all_cases(root):
+        if info["meeting_id"] != owner or state["stage"] == "duplicate":
+            continue
+        known_case = True
+        for source in info["sources"] + info.get("references", []):
+            path = local(root, source["path"])
+            if path.suffix.casefold() not in EXTENSIONS["transcript"]:
+                continue
+            require(sha256(path) == source["sha256"], "Изменён исходный материал прежней встречи")
+            previous, old_entries = source_text.canonical_export(path)
+            old_marks = [(e["start_ms"], e["end_ms"], e["speaker"]) for e in old_entries]
+            if ph.sha256(previous) == canonical and old_marks == marks:
+                return True
+    # Legacy history predates managed case snapshots. Preserve existing
+    # plaintext/BOM compatibility without asserting equivalence of timed cues.
+    return not known_case and all(a is None and b is None for a, b, _ in marks)
 
 
 def selection(root, *, workbook=None, sources=None, layout=None, mode="update"):
@@ -182,13 +210,20 @@ def selection(root, *, workbook=None, sources=None, layout=None, mode="update"):
             books.append(group)
         else:
             group["meeting_id"] = records["sources"].get(h)
-            if not group["meeting_id"] and group["kind"] == "transcript":
-                try:
-                    data, _ = source_text.canonical_export(root / path)
-                    group["canonical_sha256"] = ph.sha256(data)
-                    group["meeting_id"] = records["sources"].get(group["canonical_sha256"])
-                except (OSError, ValueError, KeyError) as error:
-                    group["read_error"] = str(error)
+            if group["kind"] == "transcript":
+                group["meeting_id"] = records["raw_sources"].get(h)
+                if not group["meeting_id"]:
+                    try:
+                        data, entries = source_text.canonical_export(root / path)
+                        group["canonical_sha256"] = ph.sha256(data)
+                        prior = records["sources"].get(group["canonical_sha256"])
+                        if prior:
+                            if _text_equivalent(root, prior, data, entries):
+                                group["meeting_id"] = prior
+                            else:
+                                group["possible_meeting_id"] = prior
+                    except (OSError, ValueError, KeyError) as error:
+                        group["read_error"] = str(error)
             (known if group["meeting_id"] else new).append(group)
     book = None
     needs_book = mode == "update"
@@ -234,6 +269,12 @@ def selection(root, *, workbook=None, sources=None, layout=None, mode="update"):
                 options = [k + " — " + load(meeting_path(root, k) / "manifest.json")["sources"][0]["original"]
                            for k in available]
                 questions.append("Какую из готовых расшифровок внести в протокол — " + ", ".join(options) + "?")
+    if mode != "check":
+        for candidate in new:
+            if candidate.get("possible_meeting_id") and set(candidate["paths"]) & set(chosen):
+                questions.append("Текст совпал с " + candidate["possible_meeting_id"] +
+                                 ", но метки времени/источника различаются. Проверьте, копия ли это; "
+                                 "отдельная встреча с тем же текстом требует отдельного подтверждения.")
     if len(chosen) > 1 and mode != "check" and layout not in {"parts", "parallel", "check"}:
         questions.append("Укажите состав и последовательность частей или основную запись — " + ", ".join(chosen) + "?")
     unfinished = {k: v for k, v in records["meetings"].items() if v["stage"] not in FINISHED}
@@ -450,6 +491,11 @@ def start(root, *, mode="update", workbook=None, sources=None, layout=None, basi
         if key.startswith("M-"):
             existing, _, state = latest_case(root, key)
             info = ensure_inputs(root, existing)
+            if meeting_date is not None and info.get("meeting_date") not in (None, meeting_date):
+                return {"action": "clarify", "meeting_id": key,
+                        "questions": ["Дата предоставленного материала противоречит дате известной встречи. "
+                                      "Проверьте принадлежность файла либо оформите исправление даты."],
+                        "unfinished": choice["unfinished"]}
             hashes = [s["sha256"] for s in info["sources"] + info["parallel"] + info["references"]]
             if layout == "check" and set(hashes) != set(keys):
                 require(mode == "check", "Для дополнительной сверки существующей встречи используйте --mode check")
@@ -606,23 +652,157 @@ def begin_transition(root, case, kind, reason, choice=None, explicit=False):
     if pending.exists():
         saved["pending.json"] = sha256(pending)
     transition = {"case_id": case.name, "kind": kind, "version": version, "reason": reason,
-                  "time_utc": now(), "selection": selected, "files": saved, "folders": folders}
-    put(archive / "transition.json", transition, immutable=True)
-    put(case / "transition.json", transition, immutable=True)
+                  "time_utc": now(), "selection": selected, "files": saved, "folders": folders,
+                  "journal_schema": 1}
+    # The active initial intent commits first. Before then, copied snapshots are
+    # not an authorized transition. Recovery can complete its immutable archive.
+    put(case / "transition.json", {**transition, "initial_sha256": digest(transition)}, immutable=True)
     return finish_transition(root, case)
+
+
+def _selection_shape(selected):
+    require(isinstance(selected, dict) and set(selected) == {
+        "workbook", "selected_sha256", "current_sha256", "last_output_sha256", "explicit"}
+        and filled(selected["workbook"]) and type(selected["explicit"]) is bool,
+        "Неверный выбор основания")
+    clean_id(selected["selected_sha256"], r"[0-9a-f]{64}")
+    for key in ("current_sha256", "last_output_sha256"):
+        if selected[key] is not None:
+            clean_id(selected[key], r"[0-9a-f]{64}")
+
+
+def _transition_chain(case, archive):
+    """The initial archive is immutable; only selection can be superseded."""
+    origin = load(local(archive, "transition.json"))
+    require(origin.get("case_id") == case.name and origin.get("version") == archive.name,
+            "Не совпала версия прежнего основания")
+    if origin["selection"] is not None:
+        _selection_shape(origin["selection"])
+    successors = {}
+    for path in archive.glob("successor-*.json"):
+        record = load(local(archive, path.name))
+        require(isinstance(record, dict) and set(record) == {"previous_sha256", "transition"}
+                and path.name == "successor-" + digest(record) + ".json",
+                "Повреждён преемник смены основания")
+        prior = clean_id(record["previous_sha256"], r"[0-9a-f]{64}")
+        later = record["transition"]
+        require(isinstance(later, dict) and set(later) == set(origin)
+                and {k: v for k, v in later.items() if k != "selection"} ==
+                    {k: v for k, v in origin.items() if k != "selection"}
+                and origin["selection"] is not None and prior not in successors,
+                "Несвязанный или конфликтующий преемник основания")
+        _selection_shape(later["selection"])
+        require(later["selection"]["explicit"], "Преемнику требуется явный выбор основания")
+        successors[prior] = (digest(record), later)
+    chain = [(digest(origin), origin)]
+    while chain[-1][0] in successors:
+        chain.append(successors.pop(chain[-1][0]))
+    require(not successors, "Несвязанный или конфликтующий преемник основания")
+    return chain
+
+
+def _active_transition(root, case):
+    active = load(case / "transition.json")
+    version = clean_id(active["version"], r"[0-9a-f]{12}")
+    archive = local(case, "previous-bases/" + version)
+    record = {k: v for k, v in active.items() if k not in {"initial_sha256", "successor_sha256"}}
+    if "initial_sha256" in active:
+        require("successor_sha256" not in active and active["initial_sha256"] == digest(record)
+                and record.get("journal_schema") == 1 and record.get("case_id") == case.name,
+                "Повреждён первый план восстановления основания")
+        if not (archive / "transition.json").is_file():
+            require(not list(archive.glob("successor-*.json")) and not (archive / "completed.json").exists(),
+                    "Нельзя восстановить первоначальный план из неполной цепочки")
+            if record["selection"] is not None:
+                _selection_shape(record["selection"])
+            _validate_transition_inputs(root, case, archive, record)
+            put(archive / "transition.json", record, immutable=True)
+    chain = _transition_chain(case, archive)
+    anchor = active.get("successor_sha256", active.get("initial_sha256", chain[0][0]))
+    require((anchor, record) in chain, "Повреждён план восстановления основания")
+    tip_hash, tip = chain[-1]
+    _verify_transition_receipt(case, archive, tip_hash, required=False)
+    pointer = {**tip, "successor_sha256": tip_hash} if len(chain) > 1 else tip
+    return archive, active, tip, tip_hash, pointer
+
+
+def _transition_receipt(case, archive, tip_hash):
+    return {"case_id": case.name, "version": archive.name, "tip_sha256": tip_hash}
+
+
+def _verify_transition_receipt(case, archive, tip_hash, *, required):
+    path = local(archive, "completed.json")
+    if path.exists() or required:
+        require(path.is_file() and load(path) == _transition_receipt(case, archive, tip_hash),
+                "Не совпала завершённая цепочка смены основания")
+
+
+def _validate_transition_selection(root, selected):
+    _selection_shape(selected)
+    workbook = local(root, check_explicit(root, selected["workbook"], {"workbook"}))
+    data = workbook.read_bytes()
+    require(ph.sha256(data) == selected["selected_sha256"],
+            "Редакция изменилась во время перехода. Повторите refresh с новым основанием")
+    ph.validate_workbook_profile(data)
+    current = local(root, ph.CURRENT_NAME)
+    require((sha256(current) if current.is_file() else None) == selected["current_sha256"],
+            "Книга изменилась во время выбора")
+    runs = history(root)
+    require((runs[-1][1]["after_sha256"] if runs else None) == selected["last_output_sha256"],
+            "Изменилась история")
+
+
+def _validate_transition_inputs(root, case, archive, transition):
+    """Verify the old materials even when folder/pending renames were interrupted."""
+    info = ensure_inputs(root, case)
+    folders = transition["folders"]
+    require(isinstance(folders, list) and all(f in {ITEMS, REVIEWS, DECISIONS, "07-validation"}
+            for f in folders), "Неизвестный каталог перехода")
+    for name, h in transition["files"].items():
+        saved = local(archive, name)
+        if not saved.exists():
+            if name == "pending.json":
+                saved = local(root, META + "/recovery/pending-publications/" + case.name + ".json")
+            elif any(name.startswith(f + "/") and not (archive / f).exists() for f in folders):
+                saved = local(case, name)
+        require(saved.is_file() and sha256(saved) == h, "Изменена предыдущая версия материалов " + name)
+        if name.startswith(TEXT + "/"):
+            active = local(case, name)
+            require(active.is_file() and sha256(active) == h, "Изменена исходная расшифровка " + name)
+    # attach_book may have partially completed, but it never changes the source identity.
+    old = load(local(archive, "manifest.json"))
+    basis_fields = {"workbook", "workbook_sha256", "workbook_copy", "workbook_reason",
+                    "expected_current_sha256", "previous_output_sha256", "external_basis", "mode"}
+    require({k: v for k, v in info.items() if k not in basis_fields} ==
+            {k: v for k, v in old.items() if k not in basis_fields},
+            "Изменились исходные материалы во время перехода")
 
 
 def finish_transition(root, case):
     path = case / "transition.json"
-    transition = load(path)
-    version = clean_id(transition["version"], r"[0-9a-f]{12}")
-    archive = case / "previous-bases" / version
-    require(transition["case_id"] == case.name and transition == load(archive / path.name),
-            "Повреждён план восстановления основания")
+    archive, active, transition, tip_hash, pointer = _active_transition(root, case)
+    version = transition["version"]
     selected = transition["selection"]
+    _validate_transition_inputs(root, case, archive, transition)
+    if (archive / "completed.json").is_file():
+        # A crash after completion did not authorize reattaching a newer customer book.
+        info = ensure_inputs(root, case)
+        state = load(case / "processing-state.json")
+        require(state.get("transition") == version and state.get("transition_tip_sha256") == tip_hash
+                and (selected is None or info["workbook_sha256"] == selected["selected_sha256"]),
+                "Не совпала завершённая контрольная точка смены основания")
+        verify_previous(case, archive)
+        path.unlink()
+        registry(root, save=True)
+        return {"action": "review_new_basis" if selected else "reopened", "stage": state["stage"],
+                "workbook_sha256": info.get("workbook_sha256"), "case_id": case.name,
+                "archive": relative(root, archive)}
     if selected:
-        require(sha256(local(root, selected["workbook"])) == selected["selected_sha256"],
-                "Редакция изменилась во время перехода. Повторите refresh с новым основанием")
+        _validate_transition_selection(root, selected)
+    if active != pointer:
+        # A successfully recorded successor is the new intent even if writing the
+        # active pointer was interrupted. Subsequent recovery is idempotent.
+        put(path, pointer)
     for folder in transition["folders"]:
         require(folder in {ITEMS, REVIEWS, DECISIONS, "07-validation"}, "Неизвестный каталог перехода")
         if not (archive / folder).exists():
@@ -631,7 +811,7 @@ def finish_transition(root, case):
         pending = root / META / "recovery/pending-publications" / (case.name + ".json")
         require(sha256(pending) == transition["files"]["pending.json"], "Изменилось ожидание публикации")
         pending.rename(archive / "pending.json")
-    verify_previous(case, archive)
+    verify_previous(case, archive, completed=False)
     if selected:
         info = attach_book(root, case, selected, explicit=selected["explicit"])
         put(case / INPUT / "selection.json", selected)
@@ -640,18 +820,20 @@ def finish_transition(root, case):
     previous = load(archive / "processing-state.json")
     stage = "transcript_ready" if info.get("source_sha256") else (
         "listening" if previous["stage"] == "listening" else "inputs_ready")
-    checkpoint(root, case, stage, transition=version)
+    checkpoint(root, case, stage, transition=version, transition_tip_sha256=tip_hash)
     event(root, "basis_transition", case_id=case.name, version=version, kind_name=transition["kind"])
+    put(archive / "completed.json", _transition_receipt(case, archive, tip_hash), immutable=True)
     path.unlink()
     registry(root, save=True)
     return {"action": "review_new_basis" if selected else "reopened", "stage": stage,
             "workbook_sha256": info.get("workbook_sha256"), "case_id": case.name, "archive": relative(root, archive)}
 
 
-def verify_previous(case, archive):
-    record = load(archive / "transition.json")
-    require(record["case_id"] == case.name and record["version"] == archive.name,
-            "Не совпала версия прежнего основания")
+def verify_previous(case, archive, *, completed=True):
+    chain = _transition_chain(case, archive)
+    tip_hash, record = chain[-1]
+    _verify_transition_receipt(case, archive, tip_hash,
+                               required=completed and bool(record.get("journal_schema") or len(chain) > 1))
     for name, h in record["files"].items():
         require(sha256(local(archive, name)) == h, "Изменена предыдущая версия материалов " + name)
 
@@ -668,18 +850,24 @@ def refresh(root, case, workbook=None):
     require(choice.get("workbook"), "Выберите актуальную книгу")
     old = info.get("workbook_sha256")
     if pending_change.exists():
-        change = load(pending_change)
+        archive, active, change, tip_hash, pointer = _active_transition(root, case)
+        if (archive / "completed.json").is_file():
+            finish_transition(root, case)
+            return refresh(root, case, workbook)
         require(change["selection"] and workbook, "Укажите явное новое основание либо продолжите через resume")
-        archive = case / "previous-bases" / clean_id(change["version"], r"[0-9a-f]{12}")
-        # A successor intent supersedes selection only. Retain the original hashed transition.
-        require(change == load(archive / "transition.json"), "План смены основания повреждён")
+        _validate_transition_inputs(root, case, archive, change)
         selected = {k: choice[k] for k in ("workbook", "current_sha256", "last_output_sha256")}
         selected.update(selected_sha256=sha256(local(root, choice["workbook"])), explicit=True)
-        ph.validate_workbook_profile(local(root, choice["workbook"]).read_bytes())
-        put(archive / ("selection-" + digest(change["selection"]) + ".json"), change["selection"], immutable=True)
-        change["selection"] = selected
-        put(archive / "transition.json", change)
-        put(pending_change, change)
+        _validate_transition_selection(root, selected)
+        if change["selection"] != selected:
+            successor = {**change, "selection": selected}
+            record = {"previous_sha256": tip_hash, "transition": successor}
+            # Commit the immutable successor before atomically moving the active pointer.
+            successor_sha = digest(record)
+            put(archive / ("successor-" + successor_sha + ".json"), record, immutable=True)
+            pointer = {**successor, "successor_sha256": successor_sha}
+        if active != pointer:
+            put(pending_change, pointer)
         return finish_transition(root, case)
     if old and old == sha256(root / choice["workbook"]) and info["expected_current_sha256"] == choice["current_sha256"]:
         return {"action": "unchanged"}

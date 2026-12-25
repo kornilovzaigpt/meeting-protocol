@@ -276,26 +276,92 @@ def verify_visible(root, case, *, only=False):
     return report
 
 
+def _text_finalization_paths(case):
+    return (case / PUBLICATION / "text-finalization-pending.json",
+            case / PUBLICATION / "text-finalization-complete.json")
+
+
+def _text_finalization_record(case, result):
+    return {"case_id": case.name, "archive_sha256": digest(result)}
+
+
+def _text_vocabulary_basis(root, case, runs):
+    # Rebuild from the newest frozen accepted basis, never from an unavailable
+    # or unrelated live workbook, and never rewrite an active case's context.
+    active = [(path, info) for path, info, state in flow.all_cases(root)
+              if info["mode"] == "update" and state["stage"] not in flow.FINISHED
+              and info.get("workbook_copy")]
+    if active:
+        require(len(active) == 1, "Несколько активных оснований; сохраните их и уточните обработку")
+        active_case, _ = active[0]
+        info = flow.ensure_inputs(root, active_case)
+        snapshot = local(root, info["workbook_copy"])
+        data = snapshot.read_bytes()
+        require(ph.sha256(data) == info["workbook_sha256"], "Повреждён снимок активной книги")
+        return True, data
+    if runs:
+        last, _ = runs[-1]
+        for path, _, state in flow.all_cases(root):
+            if state.get("run") != last.name or not state.get("settlement"):
+                continue
+            report = load(path / VALIDATION / "final-report.json")
+            saved = report["preserved_manual"]
+            require(saved["run"] == last.name and state["settlement"] == digest(saved),
+                    "Нарушена связь сохранённой ручной редакции")
+            data = local(root, saved["file"]).read_bytes()
+            require(ph.sha256(data) == saved["sha256"], "Повреждён снимок ручной редакции")
+            return True, data
+        return True, (last / "after.xlsx").read_bytes()
+    if not local(root, ph.CURRENT_NAME).exists() and not load(case / INPUT / "selection.json").get("workbook"):
+        return True, None
+    return False, None
+
+
+def _finish_text_publication(root, case, result):
+    """Repair only incomplete finalization, preserving context of later work."""
+    pending, done = _text_finalization_paths(case)
+    record = _text_finalization_record(case, result)
+    state = load(case / "processing-state.json")
+    registry = optional(root / META / "registry/meetings.json", {})
+    stale = registry.get(case.name, {}).get("stage") != state["stage"]
+    if done.exists():
+        require(load(done) == record and pending.is_file() and load(pending) == record,
+                "Нарушена квитанция текстовой публикации")
+        if stale:
+            flow.registry(root, save=True)
+        return result
+    if not pending.exists():
+        # Legacy completed text publications have no receipt. Do not rebuild
+        # their vocabulary unconditionally; a stale terminal registry proves a gap.
+        if not stale:
+            return result
+        put(pending, record, immutable=True)
+    require(load(pending) == record, "Нарушено намерение завершить текстовую публикацию")
+    flow.registry(root, save=True)
+    runs = flow.history(root)
+    should_build, data = _text_vocabulary_basis(root, case, runs)
+    if should_build:
+        vocabulary.build(root, data, runs)
+    put(done, record, immutable=True)
+    return result
+
+
 def publish_text(root, case):
     info = flow.ensure_inputs(root, case)
     require(info["mode"] in {"transcribe", "check"}, "Для обновления Excel нужны решения")
     state = load(case / "processing-state.json")
     if state["stage"] in {"transcribed", "checked"}:
-        return verify_visible(root, case, only=True)
+        result = verify_visible(root, case, only=True)
+        return _finish_text_publication(root, case, result)
     require(state["stage"] == "transcript_ready", "Сначала завершите сверку записи")
     quality = listening.verify(root, case)
     put(case / VALIDATION / "audio-validation.json", quality)
     result = _visible(root, case, info)
     verify_visible(root, case, only=True)
+    pending, _ = _text_finalization_paths(case)
+    put(pending, _text_finalization_record(case, result), immutable=True)
     checkpoint(root, case, "transcribed" if info["mode"] == "transcribe" else "checked", archive=result["archive"])
-    flow.registry(root, save=True)
-    # Text-only work must be independent of any inaccessible or unrelated workbook.
-    runs = flow.history(root)
-    if runs:
-        vocabulary.build(root, (runs[-1][0] / "after.xlsx").read_bytes(), runs)
-    elif not local(root, ph.CURRENT_NAME).exists() and not load(case / INPUT / "selection.json").get("workbook"):
-        vocabulary.build(root, None, runs)
-    return result
+    return _finish_text_publication(root, case, result)
 
 
 def publish(root, case, *, keep_current=None, basis=None):
@@ -311,6 +377,9 @@ def publish(root, case, *, keep_current=None, basis=None):
         review.verified_plan(root, case)
         flow.history(root)
         pending_file(root, case).unlink(missing_ok=True)
+        # Excel, archive and dictionaries were completed before the terminal
+        # checkpoint. Rebuild only the persisted registry, never the workbook.
+        flow.registry(root, save=True)
         return report
     info = flow.ensure_inputs(root, case)
     if info["mode"] != "update":
@@ -400,15 +469,30 @@ def verify_project(root):
     safe_tree(local(root, META))
     history = history_index.verify(root)
     tracked = {p.name: m for p, m in flow.history(root)}
-    cases, additional, manual = {}, [], {}
+    cases, additional, manual, pending_finalization = {}, [], {}, []
     flow.registry(root)
     for case, info, state in flow.all_cases(root):
         flow.ensure_inputs(root, case)
         require(not (case / "transition.json").exists(), f"Завершите переход через resume --case {case.name}")
-        for path in (case / "previous-bases").glob("*/transition.json"):
-            flow.verify_previous(case, path.parent)
-        if (case / PUBLICATION / "transcript/publication-manifest.json").exists():
-            verify_visible(root, case, only=True)
+        for archive in (case / "previous-bases").glob("*"):
+            if not archive.is_dir():
+                continue
+            origin = archive / "transition.json"
+            if origin.is_file() or (archive / "completed.json").exists() or list(archive.glob("successor-*.json")):
+                require(origin.is_file(), f"Отсутствует исходное намерение смены основания {archive.name}")
+                flow.verify_previous(case, archive)
+        transcript_publication = case / PUBLICATION / "transcript/publication-manifest.json"
+        pending_text, done_text = _text_finalization_paths(case)
+        if transcript_publication.exists() or pending_text.exists() or done_text.exists():
+            visible = verify_visible(root, case, only=True)
+            receipt = _text_finalization_record(case, visible)
+            if pending_text.exists() or done_text.exists():
+                require(pending_text.is_file() and load(pending_text) == receipt,
+                        "Нарушена связь с завершением текстовой выдачи")
+                if done_text.exists():
+                    require(load(done_text) == receipt, "Нарушена квитанция текстовой публикации")
+                else:
+                    pending_finalization.append(case.name)
         additional.extend(comparisons.verify(root, case, info))
         if state["stage"] == "published":
             plan = review.verified_plan(root, case)
@@ -445,4 +529,5 @@ def verify_project(root):
             listening.verify(root, case)
         cases[case.name] = state["stage"]
     return {"history": history, "cases": cases, "pending_comparisons": additional, "preserved_manual": manual,
-            "unfinished": [k for k, s in cases.items() if s not in flow.FINISHED]}
+            "pending_finalization": pending_finalization,
+            "unfinished": [k for k, s in cases.items() if s not in flow.FINISHED or k in pending_finalization]}
