@@ -53,12 +53,15 @@
       "required": ["processed_at_utc", "meeting_date", "source_sha256", "before_sha256", "after_sha256",
                    "plan_sha256", "operation_count", "files"],
       "properties": {
-        "history_version": {"const": 2},
+        "history_version": {"enum": [2, 3]},
+        "task_match_version": {"type": "integer", "const": 2},
         "processed_at_utc": {"type": "string", "format": "date-time"},
         "source_name": {"$ref": "#/$defs/text"},
         "input_workbook_name": {"$ref": "#/$defs/text"},
         "meeting_date": {"$ref": "#/$defs/day"},
         "source_sha256": {"$ref": "#/$defs/sha256"},
+        "event_identity": {"$ref": "meeting.schema.json#/$defs/eventIdentity"},
+        "source_logical_sha256": {"$ref": "#/$defs/sha256"},
         "before_sha256": {"$ref": "#/$defs/sha256"},
         "after_sha256": {"$ref": "#/$defs/sha256"},
         "plan_sha256": {"$ref": "#/$defs/sha256"},
@@ -80,6 +83,8 @@
         "files": {"$ref": "#/$defs/runFiles"}
       },
       "dependentRequired": {
+        "event_identity": ["source_logical_sha256", "case_id", "history_version"],
+        "source_logical_sha256": ["event_identity"],
         "sequence": ["project_mode", "previous_run", "previous_manifest_sha256", "current_at_start_sha256"],
         "previous_source_sha256": ["history_version", "corrects_run", "correction_reason"],
         "previous_meeting_date": ["history_version", "corrects_run"]

@@ -73,12 +73,27 @@ def initialize(root):
         put(project, {"schema": SCHEMA, "project_id": str(uuid.uuid4()), "version": VERSION,
                       "created_utc": now(), "current": ph.CURRENT_NAME}, immutable=True)
     else:
-        require(load(project)["schema"] == SCHEMA, "Требуется совместимая версия скилла")
+        require(load(project)["schema"] in {2, SCHEMA}, "Требуется совместимая версия скилла")
     if not (meta / "settings.json").exists():
         put(meta / "settings.json", load(DEFAULTS))
     import_legacy(root)
     baseline(root, history(root))
-    return load(project)
+    return upgrade_project_schema(root)
+
+
+def upgrade_project_schema(root):
+    """Preserve old metadata and mark the project for a compatible reader."""
+    project = local(root, META + "/project.json")
+    value = load(project)
+    require(type(value.get("schema")) is int and value["schema"] in {2, SCHEMA},
+            "Требуется совместимая версия скилла")
+    if value["schema"] == 2:
+        # Refuse to migrate a damaged history, preserving original bytes.
+        history(root)
+        put(local(root, META + "/migrations/project-schema-2.json"), project.read_bytes(), immutable=True)
+        value = {**value, "schema": SCHEMA, "version": VERSION}
+        put(project, value)
+    return value
 
 
 def meeting_path(root, key):
@@ -122,11 +137,20 @@ def next_case(root, correction):
 
 def registry(root, *, save=False):
     runs = history(root)
-    books, sources, meetings, raw_sources = {}, {}, {}, {}
+    books, sources, meetings, canonical_sources, logical_sources = {}, {}, {}, {}, {}
+    def raw(h, owner):
+        require(sources.get(h, owner) == owner, "Исходный файл относится к разным встречам")
+        sources[h] = owner
+
+    def canonical(h, owner, text):
+        data = text.read_bytes()
+        require(ph.sha256(data) == h, "Изменён канонический текст")
+        canonical_sources.setdefault(h, set()).add(owner)
+        logical_sources.setdefault(ph.logical_source_sha256(data), set()).add(owner)
     for run, info in runs:
         for key in ("before_sha256", "after_sha256"):
             books[info[key]] = {"run": run.name, "kind": key}
-        sources[info["source_sha256"]] = info.get("meeting_id") or run.name
+        canonical(info["source_sha256"], info.get("meeting_id") or run.name, run / "source.txt")
     for case, info, state in all_cases(root):
         if info.get("workbook_sha256"):
             books.setdefault(info["workbook_sha256"], {"case": case.name, "kind": "input"})
@@ -138,37 +162,33 @@ def registry(root, *, save=False):
             owner = duplicate_target(root, case, info, state)
             meetings[case.name]["duplicate_of"] = owner
         for s in info["sources"] + info.get("parallel", []) + info.get("references", []):
-            sources[s["sha256"]] = owner
-            raw_sources[s["sha256"]] = owner
-        for key in ("source_sha256", "set_sha256"):
-            if info.get(key):
-                sources.setdefault(info[key], owner)
+            raw(s["sha256"], owner)
+        if info.get("source_sha256"):
+            canonical(info["source_sha256"], owner, case / TEXT / "transcript.txt")
         for path in sorted((case / "supplemental-checks").glob("*/input.json")):
             extra = load(path)
             require(extra["case_id"] == case.name and path.parent.name == extra["sha256"],
                     "Нарушена связь дополнительного текста с обработкой")
-            sources[extra["sha256"]] = owner
-            raw_sources[extra["sha256"]] = owner
+            raw(extra["sha256"], owner)
     for entry in optional(root / META / "registry/aliases.json", []):
         parent = meetings.get(entry["meeting_id"])
         require(parent and sha256(local(root, entry["path"])) == entry["sha256"],
                 "У записи-дубля нет исходной встречи или повреждена копия")
         owner = parent.get("duplicate_of", entry["meeting_id"])
         require(sources.get(entry["sha256"], owner) == owner, "У копии разные встречи")
-        sources[entry["sha256"]] = owner
-        raw_sources[entry["sha256"]] = owner
-    result = {"workbooks": books, "sources": sources, "meetings": meetings}
+        raw(entry["sha256"], owner)
+    result = {"workbooks": books, "sources": sources, "meetings": meetings,
+              "canonical_sources": {h: sorted(owners) for h, owners in canonical_sources.items()},
+              "logical_sources": {h: sorted(owners) for h, owners in logical_sources.items()}}
     if save:
         for name, value in result.items():
             put(root / META / f"registry/{name}.json", value)
-    # Keep the existing persisted registry shape; raw provenance is derived
-    # independently so a canonical text hash is not mistaken for a raw input.
-    return {**result, "raw_sources": raw_sources}
+    return result
 
 
 def _text_equivalent(root, owner, data, entries):
     """Same canonical words alone are insufficient when cue provenance differs."""
-    canonical = ph.sha256(data)
+    logical = ph.logical_source_sha256(data)
     marks = [(e["start_ms"], e["end_ms"], e["speaker"]) for e in entries]
     known_case = False
     for case, info, state in all_cases(root):
@@ -182,14 +202,14 @@ def _text_equivalent(root, owner, data, entries):
             require(sha256(path) == source["sha256"], "Изменён исходный материал прежней встречи")
             previous, old_entries = source_text.canonical_export(path)
             old_marks = [(e["start_ms"], e["end_ms"], e["speaker"]) for e in old_entries]
-            if ph.sha256(previous) == canonical and old_marks == marks:
+            if ph.logical_source_sha256(previous) == logical and old_marks == marks:
                 return True
     # Legacy history predates managed case snapshots. Preserve existing
     # plaintext/BOM compatibility without asserting equivalence of timed cues.
     return not known_case and all(a is None and b is None for a, b, _ in marks)
 
 
-def selection(root, *, workbook=None, sources=None, layout=None, mode="update"):
+def selection(root, *, workbook=None, sources=None, layout=None, mode="update", separate_event_basis=None):
     """Read-only recommendations. Ambiguity is returned as one set of questions."""
     inventory = discover(root)
     records = registry(root)
@@ -211,17 +231,18 @@ def selection(root, *, workbook=None, sources=None, layout=None, mode="update"):
         else:
             group["meeting_id"] = records["sources"].get(h)
             if group["kind"] == "transcript":
-                group["meeting_id"] = records["raw_sources"].get(h)
+                group["meeting_id"] = records["sources"].get(h)
                 if not group["meeting_id"]:
                     try:
                         data, entries = source_text.canonical_export(root / path)
                         group["canonical_sha256"] = ph.sha256(data)
-                        prior = records["sources"].get(group["canonical_sha256"])
+                        prior = records["logical_sources"].get(ph.logical_source_sha256(data), [])
                         if prior:
-                            if _text_equivalent(root, prior, data, entries):
-                                group["meeting_id"] = prior
+                            equivalent = [owner for owner in prior if _text_equivalent(root, owner, data, entries)]
+                            if len(equivalent) == 1:
+                                group["meeting_id"] = equivalent[0]
                             else:
-                                group["possible_meeting_id"] = prior
+                                group["possible_meeting_ids"] = prior
                     except (OSError, ValueError, KeyError) as error:
                         group["read_error"] = str(error)
             (known if group["meeting_id"] else new).append(group)
@@ -269,16 +290,17 @@ def selection(root, *, workbook=None, sources=None, layout=None, mode="update"):
                 options = [k + " — " + load(meeting_path(root, k) / "manifest.json")["sources"][0]["original"]
                            for k in available]
                 questions.append("Какую из готовых расшифровок внести в протокол — " + ", ".join(options) + "?")
-    if mode != "check":
+    if mode != "check" and not filled(separate_event_basis):
         for candidate in new:
-            if candidate.get("possible_meeting_id") and set(candidate["paths"]) & set(chosen):
-                questions.append("Текст совпал с " + candidate["possible_meeting_id"] +
+            if candidate.get("possible_meeting_ids") and set(candidate["paths"]) & set(chosen):
+                questions.append("Текст совпал с " + ", ".join(candidate["possible_meeting_ids"]) +
                                  ", но метки времени/источника различаются. Проверьте, копия ли это; "
                                  "отдельная встреча с тем же текстом требует отдельного подтверждения.")
     if len(chosen) > 1 and mode != "check" and layout not in {"parts", "parallel", "check"}:
         questions.append("Укажите состав и последовательность частей или основную запись — " + ", ".join(chosen) + "?")
     unfinished = {k: v for k, v in records["meetings"].items() if v["stage"] not in FINISHED}
-    return {**inventory, "workbook": book, "sources": chosen, "new": new, "known": known,
+    return {**inventory, "task_match_version": ph.TASK_MATCH_VERSION,
+            "workbook": book, "sources": chosen, "new": new, "known": known,
             "current_sha256": current_hash, "last_output_sha256": last,
             "unfinished": unfinished, "questions": questions, "mode": mode, "continue_case": continuation}
 
@@ -361,6 +383,9 @@ def duplicate(root, case, target, basis, begin, end):
 def attach_book(root, case, choice, *, explicit=False):
     import history_index
     manifest = load(case / "manifest.json")
+    match_version = ph.task_match_version(choice)
+    if not (case / "transition.json").exists():
+        require(match_version == ph.task_match_version(manifest), "Не совпала версия сопоставления поручений")
     require(choice["workbook"], "Не указана книга")
     path = local(root, choice["workbook"])
     data = path.read_bytes()
@@ -380,10 +405,11 @@ def attach_book(root, case, choice, *, explicit=False):
         previous = (runs[-1][0] / "after.xlsx").read_bytes()
         external = {"previous_output_sha256": last,
                     "reason": "Явно выбрана актуальная редакция заказчика" if explicit else "Изменена рабочая книга между встречами"}
-        differences = history_index.compare(previous, data, ids=history_index.task_ids(root, previous))
+        differences = history_index.compare(previous, data, ids=history_index.task_ids(root, previous),
+                                            task_match_version=match_version)
     snapshot = case / INPUT / "books" / f"{h}.xlsx"
     put(snapshot, data, immutable=True)
-    mapping = history_index.task_ids(root, data)
+    mapping = history_index.task_ids(root, data, task_match_version=match_version)
     put(case / INPUT / "workbook-profile.json", profile)
     put(case / INPUT / "workbook-changes.json", differences)
     put(case / INPUT / "rows.json", [{"row": n, "task_id": mapping.get(n), "cells": cells}
@@ -395,6 +421,10 @@ def attach_book(root, case, choice, *, explicit=False):
                     workbook_reason="Явный выбор" if explicit else "Единственное актуальное основание",
                     expected_current_sha256=choice["current_sha256"], previous_output_sha256=last,
                     external_basis=external, mode="update")
+    if "task_match_version" in choice:
+        manifest["task_match_version"] = match_version
+    else:
+        manifest.pop("task_match_version", None)
     save_manifest(case, manifest)
     return manifest
 
@@ -411,6 +441,12 @@ def save_manifest(case, manifest):
 
 def ensure_inputs(root, case):
     info = load(case / "manifest.json")
+    version = ph.task_match_version(info)
+    choice = case / INPUT / "selection.json"
+    if not (case / "transition.json").exists():
+        # Existing pre-version inputs intentionally use the historical matcher.
+        require(version == ph.task_match_version(load(choice) if choice.exists() else {}),
+                "Не совпала версия сопоставления поручений")
     require(info["project_id"] == load(root / META / "project.json")["project_id"], "Смена проекта")
     require(info["case_id"] == case.name and info["set_sha256"] == digest([s["sha256"] for s in info["sources"]]),
             "Нарушена связь с исходным набором")
@@ -422,7 +458,33 @@ def ensure_inputs(root, case):
         require(sha256(local(root, info["workbook_copy"])) == info["workbook_sha256"], "Изменён снимок книги")
     if info.get("source_sha256"):
         require(sha256(case / TEXT / "transcript.txt") == info["source_sha256"], "Изменён канонический текст")
+    event_identity(root, case, info)
     return info
+
+
+def event_identity(root, case, info):
+    """Derive identity from the original case; revisions keep their event anchor."""
+    identity = info.get("event_identity")
+    original = meeting_path(root, info["meeting_id"])
+    origin = load(original / "manifest.json")
+    pin = original / INPUT / "event-identity.json"
+    if identity is None:
+        require("event_identity" not in info and "event_identity" not in origin and not pin.exists()
+                and not (case / INPUT / "event-identity.json").exists(), "Удалена идентичность встречи")
+        return None
+    require(pin.is_file(), "Нет закрепленной идентичности встречи")
+    pinned = load(pin)
+    raw_hashes = []
+    for group in ("sources", "parallel", "references"):
+        for record in origin[group]:
+            require(sha256(local(root, record["path"])) == record["sha256"], "Поврежден исходник идентичности встречи")
+            raw_hashes.append(record["sha256"])
+    require(pinned == identity == origin.get("event_identity") and
+            identity["meeting_id"] == info["meeting_id"] == origin["meeting_id"] and
+            identity["raw_sha256"] == raw_hashes and
+            identity["set_sha256"] == origin["set_sha256"] == digest([s["sha256"] for s in origin["sources"]]),
+            "Нарушена идентичность встречи")
+    return identity
 
 
 def continue_update(root, case, choice, explicit, meeting_date=None):
@@ -444,7 +506,8 @@ def continue_update(root, case, choice, explicit, meeting_date=None):
 
 
 def start(root, *, mode="update", workbook=None, sources=None, layout=None, basis=None,
-          meeting_date=None, date_basis=None, materials=(), order_basis=None):
+          meeting_date=None, date_basis=None, materials=(), order_basis=None, separate_event_basis=None,
+          separate_from=None):
     project = initialize(root)
     require(mode in {"update", "transcribe", "check"}, "Неизвестный режим")
     check_date(meeting_date)
@@ -452,7 +515,15 @@ def start(root, *, mode="update", workbook=None, sources=None, layout=None, basi
     if mode == "check":
         layout = "check"
         basis = basis or "Сверка указанной записи и расшифровки по запросу"
-    choice = selection(root, workbook=workbook, sources=sources, layout=layout, mode=mode)
+    require(separate_event_basis is None or (filled(separate_event_basis) and sources and meeting_date and filled(date_basis)),
+            "Подтвердите отдельную встречу, явный источник и дату")
+    require(separate_from is None or (filled(separate_event_basis) and isinstance(separate_from, (list, tuple))
+            and separate_from and all(isinstance(m, str) for m in separate_from)
+            and len(set(separate_from)) == len(separate_from)),
+            "Укажите отдельное основание и конкретные прежние встречи")
+    requested_separation = sorted(separate_from or [])
+    choice = selection(root, workbook=workbook, sources=sources, layout=layout, mode=mode,
+                       separate_event_basis=separate_event_basis)
     paths = choice["sources"]
     if not paths and choice["unfinished"] and not sources and not choice["continue_case"]:
         return {"action": "resume", "unfinished": choice["unfinished"]}
@@ -480,10 +551,26 @@ def start(root, *, mode="update", workbook=None, sources=None, layout=None, basi
     require(len(keys) == len(set(keys)), "Повторяются точные копии одного файла")
     records = registry(root)
     known = {records["sources"][h] for h in keys if h in records["sources"]}
+    separate_from = requested_separation
     if texts and (not audio or layout == "check"):
-        normalized = ph.sha256(source_text.canonical_export(root / texts[0])[0])
-        if normalized in records["sources"]:
-            known.add(records["sources"][normalized])
+        data, entries = source_text.canonical_export(root / texts[0])
+        candidates = records["logical_sources"].get(ph.logical_source_sha256(data), [])
+        if sha256(root / texts[0]) not in records["sources"] and candidates:
+            equivalent = [owner for owner in candidates if _text_equivalent(root, owner, data, entries)]
+            if len(equivalent) == 1:
+                known.add(equivalent[0])
+            elif mode == "check" and known and set(candidates) == known:
+                # Supplemental text for this one known recording is checked,
+                # not silently published as an independent meeting.
+                pass
+            elif mode == "check" or not filled(separate_event_basis):
+                return {"action": "clarify", "questions": ["Совпадает текст; подтвердите принадлежность записи."],
+                        "unfinished": choice["unfinished"]}
+            else:
+                require(not equivalent and not audio and layout == "single", "Для отдельной встречи нужен самостоятельный исходник")
+                require(not separate_from or set(candidates) <= set(separate_from),
+                        "Подтвердите отдельность от всех встреч с совпавшим текстом")
+                separate_from = separate_from or sorted(candidates)
     parent = None
     if known:
         require(len(known) == 1, "Указаны материалы разных обработанных встреч")
@@ -522,6 +609,20 @@ def start(root, *, mode="update", workbook=None, sources=None, layout=None, basi
                         "meeting_id": key, "stage": state["stage"]}
         else:
             return {"action": "repeat", "prior_run": key}
+    require(separate_event_basis is None or bool(separate_from),
+            "Укажите конкретные прежние встречи либо выберите материал с совпадающим текстом")
+    for owner in separate_from:
+        require(isinstance(owner, str) and owner.startswith("M-"), "Нет проверенных исходных данных прежней встречи")
+        prior_case = meeting_path(root, owner)
+        prior = ensure_inputs(root, prior_case)
+        latest, _, state = latest_case(root, owner)
+        latest_info = ensure_inputs(root, latest)
+        require(state["stage"] != "duplicate" and load(prior_case / "processing-state.json")["stage"] != "duplicate"
+                and prior.get("event_identity") and prior.get("meeting_date") and
+                prior["meeting_date"] != meeting_date and latest_info["meeting_date"] == prior["meeting_date"] and
+                prior["event_identity"]["date"] == prior["meeting_date"] and
+                not set(keys) & set(prior["event_identity"]["raw_sha256"]),
+                "Нужны разные подтвержденные даты и проверенные независимые исходники обеих встреч")
     if mode == "update":
         active = {k: v for k, v in choice["unfinished"].items() if v["mode"] == "update"}
         if active:
@@ -535,7 +636,8 @@ def start(root, *, mode="update", workbook=None, sources=None, layout=None, basi
     case = root / (META + "/corrections" if parent else MEETINGS) / key
     case.parent.mkdir(exist_ok=True)
     stage = Path(tempfile.mkdtemp(dir=case.parent, prefix=".input-"))
-    info = {"case_id": key, "meeting_id": key, "version": VERSION, "project_id": project["project_id"],
+    matcher = {"task_match_version": ph.TASK_MATCH_VERSION} if mode == "update" else {}
+    info = {**matcher, "case_id": key, "meeting_id": key, "version": VERSION, "project_id": project["project_id"],
             "created_utc": now(), "meeting_date": meeting_date, "date_basis": date_basis,
             "order_basis": order_basis, "mode": mode, "layout": layout, "kind": "audio" if audio else "text",
             "selection": basis or ("Явно указан источник" if sources else "Единственный новый источник"),
@@ -558,9 +660,20 @@ def start(root, *, mode="update", workbook=None, sources=None, layout=None, basi
             copy_checked(root / original, stage / sub, h)
             info[group].append({"original": original, "path": relative(root, case / sub), "sha256": h})
     info["set_sha256"] = digest([s["sha256"] for s in info["sources"]])
+    if parent:
+        old_identity = old.get("event_identity")
+        if old_identity:
+            info["event_identity"] = old_identity
+    else:
+        identity = {"meeting_id": key, "set_sha256": info["set_sha256"],
+                    "raw_sha256": [s["sha256"] for g in ("sources", "parallel", "references") for s in info[g]],
+                    "date": meeting_date, "date_basis": date_basis, "separate_event_basis": separate_event_basis,
+                    "separate_from": separate_from}
+        info["event_identity"] = identity
+        put(stage / INPUT / "event-identity.json", identity, immutable=True)
     save_manifest(stage, info)
     put(stage / "processing-state.json", {"stage": "started", "updated_utc": now(), "path": relative(root, case)})
-    put(stage / INPUT / "selection.json", {"workbook": choice["workbook"], "explicit": bool(workbook),
+    put(stage / INPUT / "selection.json", {**matcher, "workbook": choice["workbook"], "explicit": bool(workbook),
                                           "selected_sha256": sha256(root / choice["workbook"])
                                           if choice["workbook"] and mode == "update" else None,
                                           "current_sha256": choice["current_sha256"],
@@ -632,6 +745,7 @@ def begin_transition(root, case, kind, reason, choice=None, explicit=False):
     selected = None
     if choice:
         selected = {k: choice[k] for k in ("workbook", "current_sha256", "last_output_sha256")}
+        selected["task_match_version"] = ph.TASK_MATCH_VERSION
         selected["selected_sha256"] = sha256(local(root, choice["workbook"]))
         selected["explicit"] = explicit
         ph.validate_workbook_profile(local(root, choice["workbook"]).read_bytes())
@@ -661,10 +775,11 @@ def begin_transition(root, case, kind, reason, choice=None, explicit=False):
 
 
 def _selection_shape(selected):
-    require(isinstance(selected, dict) and set(selected) == {
-        "workbook", "selected_sha256", "current_sha256", "last_output_sha256", "explicit"}
-        and filled(selected["workbook"]) and type(selected["explicit"]) is bool,
-        "Неверный выбор основания")
+    required = {"workbook", "selected_sha256", "current_sha256", "last_output_sha256", "explicit"}
+    require(isinstance(selected, dict) and required <= set(selected) <= required | {"task_match_version"}
+            and filled(selected["workbook"]) and type(selected["explicit"]) is bool,
+            "Неверный выбор основания")
+    ph.task_match_version(selected)
     clean_id(selected["selected_sha256"], r"[0-9a-f]{64}")
     for key in ("current_sha256", "last_output_sha256"):
         if selected[key] is not None:
@@ -772,7 +887,7 @@ def _validate_transition_inputs(root, case, archive, transition):
     # attach_book may have partially completed, but it never changes the source identity.
     old = load(local(archive, "manifest.json"))
     basis_fields = {"workbook", "workbook_sha256", "workbook_copy", "workbook_reason",
-                    "expected_current_sha256", "previous_output_sha256", "external_basis", "mode"}
+                    "expected_current_sha256", "previous_output_sha256", "external_basis", "mode", "task_match_version"}
     require({k: v for k, v in info.items() if k not in basis_fields} ==
             {k: v for k, v in old.items() if k not in basis_fields},
             "Изменились исходные материалы во время перехода")
@@ -803,6 +918,7 @@ def finish_transition(root, case):
         # A successfully recorded successor is the new intent even if writing the
         # active pointer was interrupted. Subsequent recovery is idempotent.
         put(path, pointer)
+
     for folder in transition["folders"]:
         require(folder in {ITEMS, REVIEWS, DECISIONS, "07-validation"}, "Неизвестный каталог перехода")
         if not (archive / folder).exists():
@@ -857,6 +973,7 @@ def refresh(root, case, workbook=None):
         require(change["selection"] and workbook, "Укажите явное новое основание либо продолжите через resume")
         _validate_transition_inputs(root, case, archive, change)
         selected = {k: choice[k] for k in ("workbook", "current_sha256", "last_output_sha256")}
+        selected["task_match_version"] = ph.TASK_MATCH_VERSION
         selected.update(selected_sha256=sha256(local(root, choice["workbook"])), explicit=True)
         _validate_transition_selection(root, selected)
         if change["selection"] != selected:
@@ -918,11 +1035,14 @@ def correction(root, meeting_id, reason, *, text_only=False, workbook=None):
     stage = Path(tempfile.mkdtemp(dir=case.parent, prefix=".input-"))
     info.update(case_id=key, parent_case=original.name, correction_reason=reason, created_utc=now(),
                 mode="update" if update else "transcribe", version=VERSION)
+    matcher = {"task_match_version": ph.TASK_MATCH_VERSION} if update else {}
+    info.pop("task_match_version", None)
+    info.update(matcher)
     shutil.copytree(original / TEXT, stage / TEXT)
     if (original / INPUT / "reference").exists():
         shutil.copytree(original / INPUT / "reference", stage / INPUT / "reference")
     save_manifest(stage, info)
-    selected = {"workbook": choice["workbook"] if update else None, "explicit": bool(workbook),
+    selected = {**matcher, "workbook": choice["workbook"] if update else None, "explicit": bool(workbook),
                 "selected_sha256": sha256(root / choice["workbook"]) if update else None,
                 "current_sha256": choice["current_sha256"], "last_output_sha256": choice["last_output_sha256"]}
     put(stage / INPUT / "selection.json", selected)

@@ -155,6 +155,8 @@ def add_arguments():
             command.add_argument("--basis")
             command.add_argument("--date", dest="meeting_date")
             command.add_argument("--date-basis")
+            command.add_argument("--separate-event-basis", help="Явное свидетельство отдельной встречи при совпадающем тексте")
+            command.add_argument("--separate-from", action="append", help="ID конкретной прежней встречи, от которой отличается новая запись")
             command.add_argument("--order-basis")
             command.add_argument("--material", dest="materials", action="append", default=[])
     commands = {}
@@ -316,6 +318,7 @@ def main():
             with ph.output_lock(meta / "coordinator"):
                 if args["action"] not in {"init", "start"}:
                     require((meta / "project.json").is_file(), "Сначала выполните start или init")
+                    flow.upgrade_project_schema(root)
                 result = execute(root, args)
         print(dump(result).decode("utf-8"), end="")
     except (OSError, ValueError, KeyError, TypeError, IndexError, RuntimeError, zipfile.BadZipFile) as exc:

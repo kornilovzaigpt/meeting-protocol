@@ -5,7 +5,7 @@
   "type": "object",
   "properties": {
     "schema": {
-      "const": 2
+      "enum": [2, 3]
     },
     "project_id": {
       "type": "string",

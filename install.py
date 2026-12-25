@@ -13,7 +13,7 @@ import tempfile
 import uuid
 
 NAME = "meeting-protocol"
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 ROOT = Path(__file__).resolve().parent
 TOP = {"INSTALL.md", "README.md", "USER-GUIDE.md", "TECHNICAL.md", "CHANGELOG.md", "install.py"}
 

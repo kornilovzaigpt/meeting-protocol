@@ -87,11 +87,14 @@
                    "workbook_sha256", "summary", "items", "constraints", "operations", "dispositions", "exceptions", "context"],
       "properties": {
         "protocol_contract": {"const": "1"},
+        "task_match_version": {"type": "integer", "const": 2},
         "meeting_id": {"type": "string", "pattern": "^M-[0-9]{6,}$"},
         "case_id": {"type": "string", "pattern": "^[MC]-[0-9]{6,}$"},
         "meeting_date": {"$ref": "#/$defs/date"},
         "date_basis": {"type": ["string", "null"]},
         "source_sha256": {"$ref": "#/$defs/sha"},
+        "event_identity": {"$ref": "meeting.schema.json#/$defs/eventIdentity"},
+        "source_logical_sha256": {"$ref": "#/$defs/sha"},
         "workbook_sha256": {"$ref": "#/$defs/sha"},
         "summary": {"$ref": "#/$defs/text"},
         "items": {"type": "array", "items": {"$ref": "#/$defs/item"}},
@@ -111,6 +114,8 @@
         "verification": {"$ref": "#/$defs/verification"}
       },
       "dependentRequired": {
+        "event_identity": ["source_logical_sha256"],
+        "source_logical_sha256": ["event_identity"],
         "previous_source_sha256": ["corrects_run", "correction_reason"],
         "previous_meeting_date": ["corrects_run", "previous_source_sha256", "correction_reason"]
       }

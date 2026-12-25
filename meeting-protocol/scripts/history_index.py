@@ -95,8 +95,10 @@ def _initial_ids(book):
             for n, row in book.tasks.items()}
 
 
-def _match(old, new, *, legacy=False):
+def _match(old, new, *, legacy=False, task_match_version=ph.TASK_MATCH_VERSION):
     """Map new row -> (previous row, basis). Never assume row number = identity."""
+    if type(task_match_version) is not int or task_match_version not in {1, ph.TASK_MATCH_VERSION}:
+        raise ValueError("Unsupported task matcher version")
     matches = {}
     used = set()
 
@@ -122,7 +124,23 @@ def _match(old, new, *, legacy=False):
     # Require unique content on *both* sides, including multi-row comparisons.
     unique(lambda r: None if _mp(r) else tuple(r.get(c) for c in "BCDEFGIJK"), "unchanged")
     unique(lambda r: None if _mp(r) or not r.get("B") else (r["B"], r["D"]), "number_title")
-    unique(lambda r: None if _mp(r) else r["D"], "title")
+    if legacy or task_match_version == 1:
+        unique(lambda r: None if _mp(r) else r["D"], "title")
+    else:
+        # A renumbered legacy task needs a unique title on both sides AND
+        # identical substantive payload, not just a repeated title or row.
+        titles_old = Counter(r["D"] for r in old.tasks.values())
+        titles_new = Counter(r["D"] for r in new.tasks.values())
+
+        def renumbered(r):
+            if (_mp(r) or titles_old[r["D"]] != 1 or titles_new[r["D"]] != 1
+                    or not any(r.get(c) and str(r[c]).strip().casefold() not in
+                               {"", "-", "не установлен", "дата не установлена"}
+                               for c in "CEFGJK")):
+                return None
+            return tuple(r.get(c) for c in "CDEFGIJK")
+
+        unique(renumbered, "title_payload")
     # For older immutable external-edits archives reproduce the original
     # projection. Otherwise a matching row number must not resolve duplicates.
     if legacy or old.tasks == new.tasks:
@@ -132,11 +150,11 @@ def _match(old, new, *, legacy=False):
     return matches
 
 
-def _transfer(old, new, ids, *, legacy=False):
+def _transfer(old, new, ids, *, legacy=False, task_match_version=ph.TASK_MATCH_VERSION):
     mapped = _initial_ids(new)
     if old is None:
         return mapped, {}
-    pairs = _match(old, new, legacy=legacy)
+    pairs = _match(old, new, legacy=legacy, task_match_version=task_match_version)
     for target, (previous, _) in pairs.items():
         mapped[target] = ids[previous]
     return mapped, pairs
@@ -151,8 +169,8 @@ def _cell(field, old, a, new, b):
     return result
 
 
-def _difference(old, new, ids, *, legacy=False):
-    mapped, pairs = _transfer(old, new, ids, legacy=legacy)
+def _difference(old, new, ids, *, legacy=False, task_match_version=ph.TASK_MATCH_VERSION):
+    mapped, pairs = _transfer(old, new, ids, legacy=legacy, task_match_version=task_match_version)
     if old.sha == new.sha:
         return [], mapped
     changes = []
@@ -203,10 +221,11 @@ def _difference(old, new, ids, *, legacy=False):
     return changes, mapped
 
 
-def compare(before: bytes, after: bytes, *, ids=None) -> list:
+def compare(before: bytes, after: bytes, *, ids=None, task_match_version=ph.TASK_MATCH_VERSION) -> list:
     """Inspect two snapshots without modifying the project. SHA values denote package parts."""
     old, new = _Book(before), _Book(after)
-    return _difference(old, new, _initial_ids(old) if ids is None else ids)[0]
+    return _difference(old, new, _initial_ids(old) if ids is None else ids,
+                       task_match_version=task_match_version)[0]
 
 
 def _read_runs(root):
@@ -403,7 +422,9 @@ class _History:
         elif info["files"].get("previous-current.xlsx") != self.book.sha:
             previous = self.runs[len(self.meetings) - 1][0] / "after.xlsx"
         basis = info.get("external_basis") or {}
-        changes, ids = _difference(self.book, book, self.ids, legacy=info.get("history_version") is None)
+        version = ph.task_match_version(info)
+        changes, ids = _difference(self.book, book, self.ids, task_match_version=version,
+                                   legacy=version == 1 and info.get("history_version") is None)
         context = dict(kind="external", edit_id=key, selected=not displaced, author=None, op="EXTERNAL",
                        run=run.name, meeting_date=None, meeting_id=None, evidence=[], source=None,
                        basis=basis.get("reason", "Разница снимков прежней истории, причина неизвестна")
@@ -422,7 +443,7 @@ class _History:
         after = _Book((run / "after.xlsx").read_bytes())
         before = self.book if self.book and self.book.sha == info["before_sha256"] else _Book(
             (run / "before.xlsx").read_bytes())
-        versioned = info.get("history_version") == ph.HISTORY_VERSION
+        versioned = info.get("history_version") in ph.SUPPORTED_HISTORY_VERSIONS
         records, originals, links, proofs = _validate_delta(self.root, run, before, after, plan, project=versioned)
         if versioned and plan.get("corrects_run"):
             ph._check_chronology(before.data, plan, self.runs[:len(self.meetings)])
@@ -475,7 +496,8 @@ class _History:
             task = self.ids[n]
             matched[declared] = task
             if task != declared:
-                require(not (versioned and plan.get("verification", {}).get("field_evidence")),
+                require(not (versioned and (ph.task_match_version(plan) == ph.TASK_MATCH_VERSION
+                                            or plan.get("verification", {}).get("field_evidence"))),
                         f"Неверный ID поручения в строке {n} запуска {run.name}")
                 # Preserve old operation identifiers in migrated, pre-registry archives.
                 self.aliases[task].add(declared)
@@ -541,12 +563,12 @@ def _history(root):
         raise ValueError(f"Недоступен или повреждён архив истории: {exc}") from exc
 
 
-def task_ids(root, data: bytes) -> dict[int, str]:
+def task_ids(root, data: bytes, *, task_match_version=ph.TASK_MATCH_VERSION) -> dict[int, str]:
     """Return persistent task IDs for the proposed basis. No writes or row renumbering."""
     history = _history(root)
     if history.book and history.book.sha == ph.sha256(data):
         return history.ids
-    return _transfer(history.book, _Book(data), history.ids)[0]
+    return _transfer(history.book, _Book(data), history.ids, task_match_version=task_match_version)[0]
 
 
 def _business(events):

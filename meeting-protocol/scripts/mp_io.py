@@ -10,8 +10,8 @@ import tempfile
 import protocol_history as ph
 from project.discover_inputs import is_link, sha256
 
-VERSION = "2.0.0"
-SCHEMA = 2
+VERSION = "2.1.0"
+SCHEMA = 3
 META = ".meeting-protocol"
 MEETINGS = META + "/meetings"
 INPUT = "01-input"

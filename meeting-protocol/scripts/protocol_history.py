@@ -44,8 +44,21 @@ RUN_PATTERN = r"run-[0-9a-f]{20}"
 HASH_PATTERN = r"[0-9a-f]{64}"
 MEETING_PATTERN = r"M-[0-9]{6}"
 CORRECTION_PATTERN = r"C-[0-9]{6}"
-HISTORY_VERSION = 2
-REVISION_FIELDS = ("case_id", "previous_source_sha256", "correction_reason", "previous_meeting_date", "date_basis")
+HISTORY_VERSION = 3
+SUPPORTED_HISTORY_VERSIONS = {2, 3}
+TASK_MATCH_VERSION = 2
+REVISION_FIELDS = ("case_id", "previous_source_sha256", "correction_reason", "previous_meeting_date", "date_basis",
+                   "event_identity", "source_logical_sha256", "task_match_version")
+
+
+def task_match_version(metadata):
+    """Absence is the historic matcher, never the newest default."""
+    if "task_match_version" not in metadata:
+        return 1
+    version = metadata["task_match_version"]
+    if type(version) is not int or version != TASK_MATCH_VERSION:
+        raise ValueError("Unsupported task_match_version")
+    return version
 
 
 def sha256(data):
@@ -611,7 +624,102 @@ def _filled(value):
     return isinstance(value, str) and bool(value.strip())
 
 
+def logical_source_sha256(source):
+    """Only line endings differ; preserve the exact archival source digest."""
+    return sha256(source.replace(b"\r\n", b"\n").replace(b"\r", b"\n"))
+
+
+def _same_text(plan, prior, prior_path):
+    if plan["source_sha256"] == prior["source_sha256"]:
+        return True
+    logical = plan.get("source_logical_sha256")
+    if logical is None:
+        return False  # Exact historical behavior for old plans and archives.
+    return logical == (prior.get("source_logical_sha256") or logical_source_sha256((prior_path / "source.txt").read_bytes()))
+
+
+def _event_identity(plan):
+    identity = plan.get("event_identity")
+    if identity is None:
+        return None
+    if (not isinstance(identity, dict) or set(identity) != {"meeting_id", "set_sha256", "raw_sha256",
+            "date", "date_basis", "separate_event_basis", "separate_from"} or identity.get("meeting_id") != plan.get("meeting_id")
+            or not isinstance(identity.get("meeting_id"), str) or not re.fullmatch(MEETING_PATTERN, identity["meeting_id"])
+            or not isinstance(identity.get("set_sha256"), str) or not re.fullmatch(HASH_PATTERN, identity["set_sha256"])
+            or not isinstance(identity.get("raw_sha256"), list) or not identity["raw_sha256"]
+            or any(not isinstance(h, str) or not re.fullmatch(HASH_PATTERN, h) for h in identity["raw_sha256"])
+            or len(set(identity["raw_sha256"])) != len(identity["raw_sha256"])
+            or not isinstance(identity.get("separate_from"), list)
+            or any(not isinstance(m, str) or not re.fullmatch(MEETING_PATTERN, m) or m >= identity["meeting_id"]
+                   for m in identity["separate_from"])
+            or len(set(identity["separate_from"])) != len(identity["separate_from"])):
+        raise ValueError("Invalid event identity")
+    if identity["date"] is not None:
+        if not isinstance(identity["date"], str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", identity["date"]) or not _filled(identity["date_basis"]):
+            raise ValueError("Event identity date requires explicit basis")
+        date.fromisoformat(identity["date"])
+    if bool(identity["separate_from"]) != (identity["separate_event_basis"] is not None) or (
+            identity["separate_from"] and (not _filled(identity["separate_event_basis"]) or identity["date"] is None)):
+        raise ValueError("Separate event requires explicit confirmation and date")
+    return identity
+
+
+def _separate_events(left, right):
+    a, b = _event_identity(left), _event_identity(right)
+    if a is None or b is None:
+        return False
+    later = max((a, b), key=lambda x: x["meeting_id"])
+    return (a["meeting_id"] != b["meeting_id"] and a["date"] is not None and b["date"] is not None
+            and a["date"] != b["date"] and left.get("meeting_date") and right.get("meeting_date")
+            and left["meeting_date"] != right["meeting_date"] and a["set_sha256"] != b["set_sha256"]
+            and not set(a["raw_sha256"]) & set(b["raw_sha256"])
+            and min(a["meeting_id"], b["meeting_id"]) in later["separate_from"])
+
+
+def _managed_identity(root, transcript, plan, runs=()):
+    """Caller-supplied identity metadata grants no exception to duplicate checking."""
+    import project_flow as flow
+    from mp_io import META, MEETINGS, INPUT, TEXT, load, local
+    identity = _event_identity(plan)
+    key = plan.get("case_id") or plan["meeting_id"]
+    location = MEETINGS if key.startswith("M-") else META + "/corrections"
+    candidate = local(root, location + "/" + key)
+    original = local(root, MEETINGS + "/" + plan["meeting_id"])
+    def pinned(case):
+        return (case / INPUT / "event-identity.json").exists() or (
+            (case / "manifest.json").is_file() and "event_identity" in load(case / "manifest.json"))
+    if not identity and "event_identity" not in plan and not pinned(candidate) and not pinned(original):
+        return  # Pre-migration archives and unmanaged API calls.
+    if not identity or not plan.get("case_id"):
+        raise ValueError("Event identity requires a managed processing case and metadata")
+    case = flow.meeting_path(root, plan["case_id"])
+    info = flow.ensure_inputs(root, case)
+    if (flow.event_identity(root, case, info) != identity or
+            info["meeting_id"] != plan["meeting_id"] or info["meeting_date"] != plan.get("meeting_date")
+            or info["source_sha256"] != plan["source_sha256"]
+            or plan.get("source_logical_sha256") != logical_source_sha256(transcript.read_bytes()) or transcript.resolve() != (case / TEXT / "transcript.txt").resolve()):
+        raise ValueError("Event identity differs from verified managed source snapshots")
+    for prior_path, prior in runs:
+        if not _same_text(plan, prior, prior_path) or prior.get("meeting_id") == plan["meeting_id"]:
+            continue
+        if not _separate_events(plan, prior):
+            raise ValueError("This transcript belongs to a different meeting")
+        original = flow.meeting_path(root, prior["meeting_id"])
+        verified = flow.ensure_inputs(root, original)
+        if flow.event_identity(root, original, verified) != prior.get("event_identity"):
+            raise ValueError("Prior event identity differs from verified managed source snapshots")
+
+
 def _revision_metadata(plan, project):
+    task_match_version(plan)
+    if project and (("event_identity" in plan) != ("source_logical_sha256" in plan)):
+        raise ValueError("Managed event identity and logical text digest must be present together")
+    if project and "event_identity" in plan:
+        if not _event_identity(plan) or not plan.get("case_id"):
+            raise ValueError("Managed event identity requires a case ID")
+        if not isinstance(plan.get("source_logical_sha256"), str) or not re.fullmatch(HASH_PATTERN, plan["source_logical_sha256"]):
+            raise ValueError("Managed event requires logical text digest")
+
     correction = plan.get("corrects_run")
     case = plan.get("case_id")
     correction_case = project and isinstance(case, str) and re.fullmatch(CORRECTION_PATTERN, case)
@@ -677,6 +785,8 @@ def _field_evidence(op):
 def validate_plan(plan, source, *, project=False):
     if not isinstance(plan, dict) or plan.get("source_sha256") != sha256(source):
         raise ValueError("Transcript hash changed")
+    if project and "source_logical_sha256" in plan and plan["source_logical_sha256"] != logical_source_sha256(source):
+        raise ValueError("Logical transcript hash changed")
     if not isinstance(plan.get("operations"), list) or not re.fullmatch(HASH_PATTERN, str(plan.get("workbook_sha256"))):
         raise ValueError("A valid workbook hash and list of operations are required")
     if plan.get("protocol_contract") is not None:
@@ -946,6 +1056,59 @@ def _project_path(root, path):
         _no_link(current)
 
 
+def _managed_case_from_source(root, source):
+    """Derive a case identifier from a protected project transcript path."""
+    root = Path(root).resolve()
+    source = Path(source).absolute()
+    _project_path(root, source)
+    source = source.resolve(strict=True)
+    _project_path(root, source)
+    parts = source.relative_to(root).parts
+    if len(parts) < 4 or parts[0].casefold() != ".meeting-protocol":
+        return None
+    pattern = {"meetings": MEETING_PATTERN, "corrections": CORRECTION_PATTERN}.get(parts[1].casefold())
+    if pattern is None:
+        return None
+    case = parts[2].upper()  # Windows paths may use equivalent casing.
+    if not re.fullmatch(pattern, case):
+        raise ValueError("Invalid managed source case path")
+    return case
+
+
+def _managed_task_match_pin(root, plan, transcript):
+    """Bind the plan and its matching algorithm to the managed source case."""
+    source_case = _managed_case_from_source(root, transcript)
+    case = plan.get("case_id")
+    if source_case is not None and source_case != case:
+        raise ValueError("Plan does not identify its managed source case")
+    if case is None:
+        return None  # The independent project-root API also accepts legacy plans.
+    root = Path(root).resolve()
+    branch = "corrections" if case.startswith("C-") else "meetings"
+    path = root / ".meeting-protocol" / branch / case / "manifest.json"
+    _project_path(root, path)
+    if not path.exists():
+        if source_case is not None:
+            raise ValueError("Managed source case manifest is missing")
+        return None  # Unmanaged/legacy projects need not have meeting manifests.
+    info = _parse_json(path.read_bytes())
+    if not isinstance(info, dict) or info.get("case_id") != case:
+        raise ValueError("Invalid managed case manifest")
+    version = task_match_version(info)
+    if ("task_match_version" in info) != ("task_match_version" in plan) or version != task_match_version(plan):
+        raise ValueError("Task matcher version differs from the managed case")
+    transition = path.parent / "transition.json"
+    selection = path.parent / "01-input" / "selection.json"
+    _project_path(root, transition)
+    _project_path(root, selection)
+    if transition.exists():
+        raise ValueError("Complete the managed source case transition before publication")
+    chosen = _parse_json(selection.read_bytes()) if selection.is_file() else {}
+    if not isinstance(chosen, dict) or ("task_match_version" in chosen) != ("task_match_version" in info) or task_match_version(chosen) != version:
+        raise ValueError("Task matcher version differs from the selected workbook basis")
+    return version
+
+
 def _review_files(root, plan):
     """The source map is hashed as stored. The critical report is hashed as canonical JSON."""
     review = plan.get("verification", {})
@@ -1005,7 +1168,7 @@ def _validate_run(run, expected_name=None):
     if not isinstance(manifest, dict) or not isinstance(manifest.get("files"), dict):
         raise ValueError(f"Invalid manifest structure: {run.name}")
     version = manifest.get("history_version")
-    if "history_version" in manifest and (type(version) is not int or version != HISTORY_VERSION
+    if "history_version" in manifest and (type(version) is not int or version not in SUPPORTED_HISTORY_VERSIONS
             or manifest.get("project_mode") is not True or "sequence" not in manifest):
         raise ValueError(f"Unsupported history version: {run.name}")
     if manifest.get("project_mode") and "sequence" not in manifest:
@@ -1025,6 +1188,11 @@ def _validate_run(run, expected_name=None):
     plan = _parse_json((run / "decisions.json").read_bytes())
     if not isinstance(plan, dict) or not isinstance(plan.get("operations"), list):
         raise ValueError(f"Invalid decisions in archive: {run.name}")
+    if task_match_version(manifest) != task_match_version(plan):
+        raise ValueError(f"Inconsistent task matcher version: {run.name}")
+    if version == 2 and any(k in plan or k in manifest for k in (
+            "task_match_version", "event_identity", "source_logical_sha256")):
+        raise ValueError(f"New matching/event metadata requires history version 3: {run.name}")
     digest = sha256(canonical(plan).encode())
     if (manifest.get("plan_sha256") != digest or (expected_name or run.name) != "run-" + digest[:20]
             or manifest.get("source_sha256") != files["source.txt"]
@@ -1040,7 +1208,7 @@ def _validate_run(run, expected_name=None):
     if manifest.get("external_basis") and manifest["external_basis"].get(
             "previous_output_sha256") != files["previous-current.xlsx"]:
         raise ValueError(f"Invalid previous workbook hash: {run.name}")
-    if version == HISTORY_VERSION:
+    if version in SUPPORTED_HISTORY_VERSIONS:
         if (plan.get("protocol_contract") != "1" or not {"current_at_start_sha256", "previous_run",
                 "previous_manifest_sha256", "meeting_date", "meeting_id"} <= manifest.keys()
                 or any((k in manifest) != (k in plan) or manifest.get(k) != plan.get(k)
@@ -1065,7 +1233,7 @@ def _validate_run(run, expected_name=None):
         if (not isinstance(record, dict) or not isinstance(operation, dict)
                 or not all(record.get(key) == value for key, value in operation.items()
                            if key != "row" or value is not None)
-                or (version == HISTORY_VERSION and (set(record) != set(operation) | {"before", "after", "row"}
+                or (version in SUPPORTED_HISTORY_VERSIONS and (set(record) != set(operation) | {"before", "after", "row"}
                     or type(record["row"]) is not int or record["row"] < 9
                     or not isinstance(record["before"], dict) or not isinstance(record["after"], dict)))):
             raise ValueError(f"Change record differs from plan: {run.name}")
@@ -1109,7 +1277,7 @@ def verified_history(history):
                 if (ordered and origin != ordered[-1][1]["after_sha256"]) or (
                         external and (not ordered or origin == manifest["before_sha256"])):
                     raise ValueError(f"History basis mismatch: {path.name}")
-                if manifest.get("history_version") == HISTORY_VERSION:
+                if manifest.get("history_version") in SUPPORTED_HISTORY_VERSIONS:
                     _check_meeting(manifest, ordered, True)
         previous_hash = sha256((path / "manifest.json").read_bytes())
         previous_name = path.name
@@ -1216,13 +1384,15 @@ def _check_meeting(plan, runs, project):
     correction = plan.get("corrects_run")
     matching = []
     for path, manifest in runs:
-        same_text = manifest["source_sha256"] == source_hash
+        same_text = _same_text(plan, manifest, path) if project else manifest["source_sha256"] == source_hash
         same_event = project and meeting_id and meeting_id == manifest.get("meeting_id")
-        if project and same_text and not same_event:
+        if project and same_text and not same_event and not _separate_events(plan, manifest):
             raise ValueError("This transcript belongs to a different meeting")
+        if same_event and plan.get("event_identity") != manifest.get("event_identity"):
+            raise ValueError("Event identity has changed between revisions")
         if project and plan.get("case_id") and plan["case_id"] == manifest.get("case_id"):
             raise ValueError("This processing case has already been published")
-        if same_text or same_event:
+        if same_event or (same_text and not project):
             matching.append((path, manifest))
     if not correction:
         if matching:
@@ -1268,6 +1438,9 @@ def apply_run(workbook, transcript, plan, output, *, project=False, expected_cur
         output = output.resolve()
         for path in (workbook, transcript, output / ".meeting-protocol" / "history", output / CURRENT_NAME):
             _project_path(output, path)
+        source_case = _managed_case_from_source(output, transcript)
+        if source_case is not None and (not isinstance(plan, dict) or plan.get("case_id") != source_case):
+            raise ValueError("Нет сохранённой обработки с указанными данными: plan does not identify its managed source case")
         if expected_current_sha256 is not None and not re.fullmatch(HASH_PATTERN, str(expected_current_sha256)):
             raise ValueError("Invalid expected working workbook hash")
     validate_plan(plan, transcript.read_bytes(), project=project)
@@ -1281,9 +1454,14 @@ def apply_run(workbook, transcript, plan, output, *, project=False, expected_cur
 
 def apply_locked(workbook, transcript, plan, output, *, project=False, expected_current_sha256=None):
     workbook, transcript, output = Path(workbook), Path(transcript), Path(output)
+    if project:
+        source_case = _managed_case_from_source(output, transcript)
+        if source_case is not None and plan.get("case_id") != source_case:
+            raise ValueError("Нет сохранённой обработки с указанными данными: plan does not identify its managed source case")
     data, source = workbook.read_bytes(), transcript.read_bytes()
     validate_plan(plan, source, project=project)
     validate_workbook_profile(data)
+    match_pin = _managed_task_match_pin(output, plan, transcript) if project else None
     plan_hash = sha256(canonical(plan).encode())
     history = (output / ".meeting-protocol" if project else output) / "history"
     current = output / CURRENT_NAME
@@ -1302,7 +1480,10 @@ def apply_locked(workbook, transcript, plan, output, *, project=False, expected_
         if project:
             for path in (workbook, transcript, history, current):
                 _project_path(output, path)
+            if _managed_task_match_pin(output, plan, transcript) != match_pin:
+                raise ValueError("Managed case matcher version changed during processing")
             _check_originals(output, plan)
+            _managed_identity(output, transcript, plan, runs)
         if workbook.read_bytes() != data or transcript.read_bytes() != source:
             raise ValueError("Input changed during processing")
         if previous and sha256((previous / "manifest.json").read_bytes()) != previous_digest:
@@ -1329,6 +1510,7 @@ def apply_locked(workbook, transcript, plan, output, *, project=False, expected_
             raise ValueError("Replay input does not belong to archived run")
         if project:
             _check_originals(output, plan)
+            _managed_identity(output, transcript, plan, runs)
         if current_hash == prior["after_sha256"]:
             return run  # Already published; a lost acknowledgement is safe to repeat.
         if project and current_hash != expected_current_sha256:
@@ -1349,10 +1531,21 @@ def apply_locked(workbook, transcript, plan, output, *, project=False, expected_
         raise ValueError("Working workbook changed since selection")
     if plan["workbook_sha256"] != sha256(data):
         raise ValueError("Workbook differs from decision basis")
+    if project:
+        _managed_identity(output, transcript, plan, runs)
     _check_meeting(plan, runs, project)
     _check_ordinals(plan, runs)
     if project:
         _check_chronology(data, plan, runs)
+        if task_match_version(plan) == TASK_MATCH_VERSION:
+            # The project contract may also be invoked directly, outside the
+            # reviewer. A v2 identity must be proven before creating any run or
+            # replacing the workbook; old replay retains its frozen algorithm.
+            import history_index
+            identities = history_index.task_ids(output, data, task_match_version=TASK_MATCH_VERSION)
+            if any(op["op"] != "ADD" and identities.get(op["row"]) != op["task_id"]
+                   for op in plan["operations"]):
+                raise ValueError("Task ID does not match the selected workbook basis")
     # A user can edit the working file in place. The previous publication then
     # lives only in the archive and must not be confused with the edited bytes.
     if project:
@@ -1395,6 +1588,10 @@ def apply_locked(workbook, transcript, plan, output, *, project=False, expected_
         if project:
             manifest["history_version"] = HISTORY_VERSION
             manifest.update({key: plan[key] for key in REVISION_FIELDS if key in plan})
+        elif "task_match_version" in plan:
+            # The legacy export CLI may receive a newly compiled project plan.
+            # Preserve the matcher used rather than silently downgrading it.
+            manifest["task_match_version"] = plan["task_match_version"]
         if plan.get("corrects_run"):
             note = ["# Исправление разбора", "", "Исправляемый запуск — " + plan["corrects_run"] + "."]
             if plan.get("correction_reason"):

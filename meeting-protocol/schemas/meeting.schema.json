@@ -3,6 +3,41 @@
   "$id": "https://meeting-protocol.invalid/schemas/meeting.schema.json",
   "title": "Манифест встречи или исправления",
   "$defs": {
+    "eventIdentity": {
+      "type": "object",
+      "description": "Закреплённые исходники и дата идентичности встречи; исправления сохраняют исходный ID.",
+      "required": ["meeting_id", "set_sha256", "raw_sha256", "date", "date_basis", "separate_event_basis", "separate_from"],
+      "additionalProperties": false,
+      "properties": {
+        "meeting_id": {"type": "string", "pattern": "^M-[0-9]{6}$"},
+        "set_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "raw_sha256": {
+          "type": "array", "minItems": 1, "uniqueItems": true,
+          "items": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+        },
+        "date": {"type": ["string", "null"], "format": "date", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+        "date_basis": {"type": ["string", "null"]},
+        "separate_event_basis": {"type": ["string", "null"]},
+        "separate_from": {
+          "type": "array", "uniqueItems": true,
+          "items": {"type": "string", "pattern": "^M-[0-9]{6}$"}
+        }
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"date": {"type": "string"}}},
+          "then": {"properties": {"date_basis": {"type": "string", "pattern": "\\S"}}}
+        },
+        {
+          "if": {"properties": {"separate_from": {"minItems": 1}}},
+          "then": {
+            "properties": {"date": {"type": "string"},
+                           "separate_event_basis": {"type": "string", "pattern": "\\S"}}
+          },
+          "else": {"properties": {"separate_event_basis": {"type": "null"}}}
+        }
+      ]
+    },
     "source": {
       "type": "object",
       "properties": {
@@ -31,6 +66,7 @@
   },
   "type": "object",
   "properties": {
+    "task_match_version": {"type": "integer", "const": 2},
     "case_id": {
       "type": "string",
       "pattern": "^[MC]-[0-9]{6}$"
@@ -134,6 +170,9 @@
           "type": "null"
         }
       ]
+    },
+    "event_identity": {
+      "$ref": "#/$defs/eventIdentity"
     },
     "workbook": {
       "type": "string",

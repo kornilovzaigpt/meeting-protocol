@@ -279,7 +279,7 @@ def _compile(root, case, info, rows, draft):
             linked[key].append(entry)
     coverage_md = _coverage(draft["coverage"], {**items, **constraints}, rows)
     data = local(root, info["workbook_copy"]).read_bytes()
-    ids = history_index.task_ids(root, data)
+    ids = history_index.task_ids(root, data, task_match_version=ph.task_match_version(info))
     plan = {"protocol_contract": "1", **{k: info[k] for k in (
             "source_sha256", "workbook_sha256", "meeting_date", "meeting_id", "case_id")},
             "operations": [], "dispositions": [], "context": [], "exceptions": [], "constraints": list(constraints.values()),
@@ -289,6 +289,12 @@ def _compile(root, case, info, rows, draft):
             plan[key] = info[key]
     if "previous_meeting_date" in info:
         plan["previous_meeting_date"] = info["previous_meeting_date"]
+    if info.get("event_identity"):
+        plan["event_identity"] = flow.event_identity(root, case, info)
+        plan["source_logical_sha256"] = ph.logical_source_sha256((case / TEXT / "transcript.txt").read_bytes())
+    if "task_match_version" in info:
+        plan["task_match_version"] = info["task_match_version"]
+
     runs = flow.history(root)
     ph._check_meeting(plan, runs, True)
     prefix, ordinal = _next_ordinal(runs, info)
@@ -740,6 +746,14 @@ def verified_plan(root, case):
     quality = listening.verify(root, case)
     require(plan["verification"]["audio"] == digest(quality), "Не совпадает отчёт о качестве")
     info = load(case / "manifest.json")
+    require(ph.task_match_version(plan) == ph.task_match_version(info),
+            "Версия сопоставления поручений отличается от основания")
+    identity = flow.event_identity(root, case, info)
+    require(("event_identity" in plan) == (identity is not None)
+            and (identity is None or (plan["event_identity"] == identity and
+                 plan.get("source_logical_sha256") == ph.logical_source_sha256(
+                     (case / TEXT / "transcript.txt").read_bytes()))),
+            "Идентичность встречи отличается от принятого источника")
     doc = load(case / REVIEWS / "adjudication.json")
     require(plan["verification"]["adjudication"] == digest(doc)
             and plan["verification"]["source_map"] == info["map_sha256"],

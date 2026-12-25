@@ -445,7 +445,7 @@ def publish(root, case, *, keep_current=None, basis=None):
             "История расходится с рабочей книгой")
     put(case / VALIDATION / "history-validation.json", summary)
     active_book = saved.read_bytes() if settlement else after
-    put(root / META / "registry/tasks.json", history_index.task_ids(root, active_book))
+    put(root / META / "registry/tasks.json", history_index.task_ids(root, active_book, task_match_version=ph.task_match_version(plan)))
     vocabulary.build(root, active_book, runs)
     result = _visible(root, case, info, plan, run, records)
     require(result == verify_visible(root, case), "Ошибка проверки архива")
