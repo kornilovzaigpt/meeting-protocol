@@ -183,9 +183,14 @@ def probe(path, *, known_mp3=False):
         warnings.append("При сведении в моно потеряно более 20 дБ. Прослушайте отдельные каналы.")
     if peaks.get("original") == float("-inf"):
         warnings.append("В декодированной дорожке тишина. Проверьте правильность источника.")
+    # avcodec_string prints the descriptor, an optional decoder in parentheses,
+    # then a comma. Native MP3 may omit the parenthesized decoder entirely.
+    codec = tracks[0].split()[0].removesuffix(",")
+    if codec == "mp3float":  # FFmpeg's floating-point decoder has AV_CODEC_ID_MP3.
+        codec = "mp3"
     return {"duration_ms": duration_ms, "container_ms": container_ms, "warnings": warnings,
             "channels": _channel_count(layout[2].strip()), "sample_rate": int(layout[1]),
-            "codec": tracks[0].split()[0], "metadata": metadata,
+            "codec": codec, "metadata": metadata,
             "pcm_samples": samples, "pcm_sha256": pcm_sha256}
 
 
@@ -316,9 +321,12 @@ def _valid_mp3_sample_count(expected, decoded):
 def _inspect_chunk(path, expected):
     info = probe(path, known_mp3=True)
     if not _valid_mp3_sample_count(expected["samples"], info["pcm_samples"]):
-        raise ValueError(f"Длина аудио не совпадает с интервалом {expected['id']}")
-    if (info["codec"], info["channels"], info["sample_rate"]) != ("mp3", 1, RATE):
-        raise ValueError(f"Изменились параметры {expected['id']}")
+        raise ValueError(f"Длина аудио не совпадает с интервалом {expected['id']}: "
+                         f"{info['pcm_samples']} отсчётов вместо {expected['samples']}; "
+                         f"формат {info['codec']}, {info['channels']} канал(ов), {info['sample_rate']} Гц")
+    actual = (info["codec"], info["channels"], info["sample_rate"])
+    if actual != ("mp3", 1, RATE):
+        raise ValueError(f"Изменились параметры {expected['id']}: {actual!r}, ожидается ('mp3', 1, {RATE})")
     return {**expected, "sha256": _hash(path), "size_bytes": path.stat().st_size,
             "decoded_ms": info["duration_ms"], "decoded_samples": info["pcm_samples"]}
 
