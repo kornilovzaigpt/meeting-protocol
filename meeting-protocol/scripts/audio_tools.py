@@ -120,9 +120,11 @@ def ffmpeg_version():
     return output.splitlines()[0].split(" Copyright")[0].strip()
 
 
-def _input(path):
+def _input(path, *, known_mp3=False):
     # Prevent a renamed playlist from silently reading other files or URLs.
+    # Known generated clips can be shorter than the MP3 auto-probe needs.
     return ["-protocol_whitelist", "file,pipe", "-format_whitelist", FORMATS,
+            *(["-f", "mp3"] if known_mp3 else []),
             "-i", str(Path(path).resolve(strict=True)), "-map", "0:a:0"]
 
 
@@ -139,20 +141,26 @@ def _channel_count(layout):
     raise ValueError(f"FFmpeg сообщил неизвестную схему каналов {layout!r}")
 
 
-def probe(path):
+def probe(path, *, known_mp3=False):
     """Measure the fully decoded audio, even when a container has a longer video track."""
-    data, log = _run("-progress", "pipe:1", *_input(path), *PCM,
-                     "-f", "hash", "-hash", "sha256", "pipe:1")
+    # Progress timestamps describe muxing, not exact decoded sample counts.
+    # Measure/hash the same 16-bit mono PCM that prepare() will decode again.
+    # Spool to a seekable temporary file, not an unbounded stdout capture.
+    with tempfile.TemporaryFile() as pcm:
+        _, log = _run(*_input(path, known_mp3=known_mp3), *PCM, "-f", "s16le", "pipe:1", stdout=pcm)
+        pcm.seek(0)
+        pcm_sha256 = _digest(pcm)
+        pcm_bytes = pcm.tell()
+    if pcm_bytes % 2:
+        raise ValueError("FFmpeg вернул неполный PCM-сэмпл")
+    samples = pcm_bytes // 2
     details = log.split("Stream mapping:")[0]
     tracks = re.findall(r"^[ \t]+Stream #0:[^\n]*? Audio: ([^\n]+)", details, re.M)
     if len(tracks) != 1:
         raise ValueError("Нужна одна звуковая дорожка. Уточните дорожки и их связь.")
     layout = re.search(r"(\d+) Hz, ([^,\r\n]+)", tracks[0])
-    times = re.findall(r"^out_time_us=(\d+)", data, re.M)
-    digest = re.search(r"^SHA256=([a-f0-9]{64})", data, re.M)
-    if not layout or not times or not digest or "progress=end" not in data:
+    if not layout:
         raise ValueError("FFmpeg не подтвердил полное декодирование аудио")
-    samples = (int(times[-1]) * RATE + 500000) // 1000000
     if samples <= 0:
         raise ValueError("Звуковая дорожка пуста")
     metadata = {}
@@ -178,7 +186,7 @@ def probe(path):
     return {"duration_ms": duration_ms, "container_ms": container_ms, "warnings": warnings,
             "channels": _channel_count(layout[2].strip()), "sample_rate": int(layout[1]),
             "codec": tracks[0].split()[0], "metadata": metadata,
-            "pcm_samples": samples, "pcm_sha256": digest[1]}
+            "pcm_samples": samples, "pcm_sha256": pcm_sha256}
 
 
 def similarity(current, prior):
@@ -293,11 +301,21 @@ def _read_timeline(root, work, selected=None):
     return data
 
 
+def _valid_mp3_sample_count(expected, decoded):
+    if type(expected) is not int or expected <= 0 or type(decoded) is not int:
+        return False
+    if decoded == expected:
+        return True
+    # MPEG-2 Layer III at 16 kHz has 576-sample frames. FFmpeg/LAME may
+    # cap gapless discard padding in the final frame: a remainder of 1..46
+    # samples decodes to 47. No other excess or shortfall is permissible.
+    remainder = expected % 576
+    return 1 <= remainder <= 46 and decoded == expected + 47 - remainder
+
+
 def _inspect_chunk(path, expected):
-    info = probe(path)
-    # Some MP3 encoders pad very short final clips to at least 47 samples.
-    if not (info["pcm_samples"] == expected["samples"]
-            or expected["samples"] < 47 and info["pcm_samples"] == 47):
+    info = probe(path, known_mp3=True)
+    if not _valid_mp3_sample_count(expected["samples"], info["pcm_samples"]):
         raise ValueError(f"Длина аудио не совпадает с интервалом {expected['id']}")
     if (info["codec"], info["channels"], info["sample_rate"]) != ("mp3", 1, RATE):
         raise ValueError(f"Изменились параметры {expected['id']}")
@@ -339,7 +357,7 @@ def _check_progress(root, work, timeline):
         if any(type(actual.get(key)) is not type(value) or actual[key] != value for key, value in expected.items()):
             raise ValueError(f"Неверные границы или источник {expected['id']}")
         decoded = actual["decoded_samples"]
-        if (type(decoded) is not int or not (decoded == expected["samples"] or (expected["samples"] < 47 and decoded == 47))
+        if (not _valid_mp3_sample_count(expected["samples"], decoded)
                 or type(actual["decoded_ms"]) is not int
                 or actual["decoded_ms"] != (decoded + SAMPLES_MS - 1) // SAMPLES_MS
                 or not re.fullmatch(r"[a-f0-9]{64}", actual["sha256"])
